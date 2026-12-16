@@ -1,0 +1,27 @@
+body {
+  width: auto;
+  max-height: none;
+}
+
+main {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.tool-heading h1 {
+  margin: 1px 0 4px;
+  font-size: 15px;
+}
+
+.button-row {
+  flex-wrap: wrap;
+}
+
+.button-row button {
+  min-width: 130px;
+}
+
+.tool-card { padding: 12px; }
+.tool-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.tool-heading p { margin: 0; color: var(--muted); font-size: 12px; }
+.tool-icon { flex: none; width: 30px; height: 30px; border-radius: 8px; }

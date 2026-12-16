@@ -1,0 +1,141 @@
+// End-to-end: real Chromium + the real extension + the vulnerable lab.
+// Usage: node testlab/e2e.mjs        (needs /usr/bin/chromium and python3; ports 8098/8099/9335 free)
+// The test build moves the optional permissions into required ones so no permission prompt appears.
+import { spawn, execFileSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const LAB = "http://127.0.0.1:8098";
+const PORT = 9335;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const work = mkdtempSync(join(tmpdir(), "khq-e2e-"));
+const children = [];
+const cleanup = () => {
+  for (const c of children) try { c.kill("SIGTERM"); } catch { /* already gone */ }
+  rmSync(work, { recursive: true, force: true });
+};
+process.on("exit", cleanup);
+
+// 1. build + test manifest
+execFileSync(join(root, "build.sh"), { stdio: "ignore" });
+const ext = join(work, "ext");
+cpSync(join(root, "dist/chromium"), ext, { recursive: true });
+const manifest = JSON.parse(readFileSync(join(ext, "manifest.json"), "utf8"));
+manifest.host_permissions = manifest.optional_host_permissions;
+manifest.permissions = [...manifest.permissions, ...manifest.optional_permissions];
+delete manifest.optional_host_permissions;
+delete manifest.optional_permissions;
+writeFileSync(join(ext, "manifest.json"), JSON.stringify(manifest));
+
+// 2. lab + browser
+children.push(spawn("python3", [join(root, "testlab/lab.py"), "--local"], { stdio: "ignore" }));
+for (let i = 0; i < 40; i++) {
+  try { if ((await fetch(`${LAB}/`)).ok) break; } catch { /* starting */ }
+  await sleep(250);
+}
+children.push(spawn("chromium", ["--headless=new", "--no-sandbox", `--user-data-dir=${join(work, "profile")}`,
+  `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, `--remote-debugging-port=${PORT}`, "about:blank"], { stdio: "ignore" }));
+let extId = "";
+for (let i = 0; i < 60 && !extId; i++) {
+  await sleep(250);
+  try {
+    const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+    extId = list.find((t) => t.type === "service_worker" && t.url.includes("background.js"))?.url.split("/")[2] || "";
+  } catch { /* browser starting */ }
+}
+if (!extId) throw new Error("extension service worker did not start");
+
+async function open(url) {
+  const t = await (await fetch(`http://127.0.0.1:${PORT}/json/new?${encodeURIComponent(url)}`, { method: "PUT" })).json();
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  let id = 0;
+  const pending = new Map();
+  const errors = [];
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && pending.has(d.id)) pending.get(d.id)(d);
+    if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+  };
+  await new Promise((r) => (ws.onopen = r));
+  const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+  await send("Runtime.enable");
+  const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, awaitPromise: true, userGesture: true, returnByValue: true })).result?.result?.value;
+  return { send, evaluate, errors, close: () => ws.close() };
+}
+
+const labTab = await open(`${LAB}/shop?id=1001&userId=42&q=labmarker&country_code=IN&access_token=secret123`);
+await sleep(2500);
+const panel = await open(`chrome-extension://${extId}/sidepanel.html`);
+await sleep(1500);
+const text = (id) => panel.evaluate(`document.getElementById(${JSON.stringify(id)})?.innerText || ""`);
+const click = (id) => panel.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+async function waitFor(id, done, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const t = await text(id);
+    if (done.test(t)) return t;
+    await sleep(300);
+  }
+  return text(id);
+}
+const captured = {};
+const capture = async (step, ids) => {
+  captured[step] = {};
+  for (const id of ids) captured[step][id] = await text(id);
+  captured[step].__body = await panel.evaluate("document.body.innerText");
+};
+
+console.log("target:", await text("target-host"));
+await click("scan-button");
+console.log("scan:", await waitFor("scan-status", /Scan finished/, 90_000));
+const shotArg = process.argv.indexOf("--screenshot");
+if (shotArg > 0) {
+  await panel.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 1100, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+  const shot = await panel.send("Page.captureScreenshot", { format: "png" });
+  writeFileSync(process.argv[shotArg + 1], Buffer.from(shot.result.data, "base64"));
+  await panel.send("Emulation.clearDeviceMetricsOverride");
+}
+await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "annotations-results", "reflections-results"]);
+
+await panel.evaluate(`(() => { const s = document.getElementById("cors-url"); const o = document.createElement("option");
+  o.value = "${LAB}/api/users/42"; o.textContent = o.value; s.append(o); s.value = o.value; })()`);
+await click("cors-button");
+console.log("cors:", await waitFor("cors-status", /cookies|failed|granted/i, 30_000));
+await capture("cors", ["findings", "cors-results"]);
+
+await click("archive-button");
+console.log("archive:", (await waitFor("archive-status", /returned|No archived|busy|did not answer|Could not reach|failed/, 75_000)).slice(0, 120));
+await capture("archive", ["archive-status", "archive-results"]);
+
+for (const [step, path] of [["secure", "/secure"], ["redirect", "/redirect"]]) {
+  await labTab.send("Page.navigate", { url: `${LAB}${path}` });
+  await sleep(2500); // panel follows the navigation (tabs.onUpdated) and resets
+  await click("headers-button");
+  await waitFor("headers-status", /cookie-free GET|failed|granted/i, 20_000);
+  await capture(step, ["headers-results", "target-host"]);
+}
+
+// 3. compare
+const { expect, forbidden } = await (await fetch(`${LAB}/expected.json`)).json();
+let failures = 0;
+for (const [step, id, pattern] of expect) {
+  const ok = new RegExp(pattern, "is").test(captured[step]?.[id] || "");
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  [${step}] ${id} ~ /${pattern}/`);
+}
+for (const secret of forbidden) {
+  const leaked = Object.entries(captured).filter(([, ids]) => Object.values(ids).some((t) => t.includes(secret))).map(([s]) => s);
+  if (leaked.length) failures++;
+  console.log(`${leaked.length ? "FAIL" : "PASS"}  raw secret never shown: ${secret.slice(0, 6)}…${leaked.length ? ` (leaked in ${leaked.join(",")})` : ""}`);
+}
+const tracked = /secure/.test(captured.secure["target-host"]) && /shop/.test(captured.redirect["target-host"] + captured.redirect["headers-results"]);
+if (!tracked) failures++;
+console.log(`${tracked ? "PASS" : "FAIL"}  panel followed the tab across navigations (${captured.secure["target-host"]} → ${captured.redirect["target-host"]})`);
+if (panel.errors.length) { failures++; console.log("FAIL  panel JS errors:", panel.errors); } else console.log("PASS  no JS errors in the panel");
+console.log(`\n${failures ? `${failures} FAILURE(S)` : "ALL E2E CHECKS PASSED"}`);
+if (process.argv.includes("--dump")) console.log(JSON.stringify(captured, null, 2));
+process.exit(failures ? 1 : 0);

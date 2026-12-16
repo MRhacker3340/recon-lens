@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Recon Lens Network Capture</title>
+    <link rel="stylesheet" href="sidepanel.css">
+    <link rel="stylesheet" href="panel.css">
+  </head>
+  <body>
+    <main>
+      <section class="tool-card">
+        <div class="tool-heading">
+          <img class="tool-icon" src="icons/icon-48.png" alt="">
+          <div>
+            <h1>Recon Lens · DevTools capture</h1>
+            <p>Records request metadata only while enabled. Header values and response bodies are never retained.</p>
+          </div>
+        </div>
+        <div class="button-row">
+          <button id="record-button" type="button">Record</button>
+          <button id="clear-button" type="button" class="secondary-button">Clear</button>
+        </div>
+        <label class="check-label">
+          <input id="same-site-only" type="checkbox" checked>
+          Same site only
+        </label>
+        <p id="panel-status" class="status" role="status" aria-live="polite"></p>
+        <div class="button-row">
+          <button id="copy-endpoints-button" type="button" class="secondary-button">Copy endpoints</button>
+          <button id="copy-nuclei-button" type="button" class="secondary-button">Copy as nuclei list</button>
+          <button id="export-json-button" type="button">Export JSON</button>
+        </div>
+        <div id="panel-results" class="results" aria-live="polite"></div>
+      </section>
+    </main>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>
