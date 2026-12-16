@@ -1,6 +1,6 @@
 #!/bin/sh
 # Assemble a clean, shareable package: <dest>/Recon-Lens-v<ver>/{chrome,firefox,test-lab,INSTALL.md} + .zip
-# Usage: ./release.sh /mnt/kalishare
+# Usage: ./release.sh <destination-folder>
 set -eu
 cd "$(dirname "$0")"
 dest="${1:?usage: ./release.sh <destination-folder>}"

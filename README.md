@@ -1,96 +1,192 @@
-# Recon Lens
+<p align="center">
+  <img src="docs/logo.png" width="120" alt="Recon Lens logo">
+</p>
 
-<img src="icons/icon-128.png" width="64" alt="Recon Lens icon">
+<h1 align="center">Recon Lens</h1>
 
-Formerly "Kali HQ Page Inspector" (renamed 2026-12-16).
+<p align="center">
+  A side-panel browser extension for <b>authorized</b> web pentesting and bug bounty recon.<br>
+  Open a page, press <b>Scan page</b>, and get a severity-ordered list of things worth a closer look.
+</p>
 
-Standalone browser extension source shared in Kali HQ. Actions are user-triggered and limited to the currently open page. It does not crawl or run in the background. An optional Kali HQ connection sends data only after an explicit scope-check or upload click. Notes persist only when explicitly saved in the browser's local extension storage.
+<p align="center">
+  Chrome · Brave · Edge · Firefox &nbsp;|&nbsp; Manifest V3 &nbsp;|&nbsp; no dependencies, no tracking, nothing runs until you click
+</p>
 
-## Layout (v0.2.0)
+---
 
-Clicking the toolbar icon opens a **side panel** (Chrome/Brave/Edge; a sidebar in Firefox) that stays open while you browse and follows the active tab (it asks once for the optional `tabs` permission to see tab URLs after navigation). Tabs: **Overview** (Scan page + severity-ordered findings with Copy findings), **Recon** (inventory, technology, comments, archive), **JS** (scripts, secrets, endpoints, source maps), **Headers** (header audit, cookie flags), **Tests** (reflections, CORS), **HQ** (notes, export, Kali HQ). **Scan page** asks once for site access (+ cookie metadata) and runs inventory → headers → cookies → technology → comments → reflections → scripts → source maps. Findings are deliberately conservative: missing headers and versions are Info; reflections in script/event-handler context and session cookies without HttpOnly are Medium candidates; CORS reflection with credentials, `alg:none` JWTs and high-confidence secrets are High candidates to confirm in Burp.
+## What it does
 
-## Features
+When you start testing a web app, you usually do the same first-pass checks on every page: read the JavaScript for keys and API routes, look at the security headers and cookies, check whether URL parameters are reflected, look for leftover HTML comments, pull old URLs from the Wayback Machine, and so on. Recon Lens does that first pass for the page you have open and puts the results in a panel next to the site, so you can keep browsing while you read them.
 
-- **Page inventory:** extracts current-page links, query parameter names, form actions/field names, and script URLs; groups hosts; flags HTTP references from HTTPS pages; lists parameter names (Copy as wordlist) and hidden-input `name = value` pairs (values capped at 200 chars; sensitive-looking names masked with an on-screen Reveal); and identifies S3 URLs already present in page links. It does not probe buckets or guess paths. Likely-sensitive query values, URL credentials, and fragments are redacted in displayed/exported URLs.
-- **Security headers (Headers tab):** one cookie-free `GET` (body discarded, redirects followed and the final URL reported). Shows **every response header with its value** (decided by Akash, 2026-12-16) and grades them: CSP quality (`unsafe-inline` without nonce/hash/`strict-dynamic`, `unsafe-eval`, `*`/`https:`/`data:` in script-src, missing object-src/base-uri, Report-Only only), HSTS max-age < 6 months / includeSubDomains / preload, X-Frame-Options vs CSP frame-ancestors, nosniff, Referrer-Policy (`unsafe-url` flagged), Permissions-Policy, COOP, CORP, page-level ACAO, and version disclosure in Server / X-Powered-By / X-AspNet-Version / Via. It is an unauthenticated view: logged-in responses can differ.
-- **Cookie flags:** on explicit action, requests optional cookie and current-host permissions, then reports cookie names and security attributes only. The cookie `value` property is discarded immediately; values are never displayed, saved, or exported.
-- **JavaScript review:** first lists current-page script URLs and origins; a separate click requests host access before fetching up to 25 scripts. Files are fetched without cookies or referrers, without query strings, capped at 1 MB each, and not followed across redirects. The review reports passive endpoint and GraphQL-operation clues, source-map references, and client-side API/sink counts. A separate **Check referenced .map files** click (host permission first) sends one cookie-free GET per referenced map URL (max 25, first 2 KB read) and reports EXPOSED when it is a 200 JSON source map. Secret indicators show type, confidence, a masked match, line/column, and source; a per-row **Reveal** button shows the full value in the panel only (decided by Akash, 2026-12-16). Raw values are never saved, exported, or uploaded. Endpoint groups have **curl / ffuf / nuclei** copy buttons. Revealed JWTs get a **Decode** button: offline base64url decode of header + claims with flags (alg-none, symmetric-alg, expired, no-exp, kid/jku/x5u, privileged claims); the signature is never verified or sent anywhere and decoded claims are not stored. These are heuristics, not vulnerability confirmation.
-- **Web archive (Recon tab):** like `waybackurls`: one CDX query for the **whole host** (`host/*`, collapsed, max 2,000 rows, 60 s timeout because archive.org is slow), static files dropped, then grouped into interesting files (.json/.bak/.sql/.env/.zip/...), admin/api/debug paths, URLs with parameters, and parameter names, each with Copy. Sensitive query values are redacted. Timeouts and 429/503 are reported as such.
-- **Technology clues:** detects a limited set of frameworks/CMSs from visible DOM markers, generator metadata, and script URL paths. It makes no extra requests; versions are reported only when exposed and may be inaccurate.
-- **HTML comments/meta:** comment text (max 100, 200 chars each) tagged todo/fixme/url/path/debug/credential-like (credential-like masked with Reveal). Empty comments and React/Next.js SSR markers (`$`, `/$`) are hidden as framework noise. No requests.
-- **Parameter reflections:** for current-URL parameter values of 3+ chars, reports where they appear in the DOM (text, attribute, URL attribute, inline script), ranked high/medium/low. No requests. The DOM is already decoded, so encoding is a hint only; confirm in Burp with a marker.
-- **CORS probe (Tests tab):** one `OPTIONS` (the read-only preflight method) and one cache-busted `GET`, no cookies. Verified in Chrome: extension GET/HEAD requests carry **no** `Origin` header, OPTIONS carries the extension's origin, so the OPTIONS result shows whether the server reflects arbitrary origins (with `Allow-Credentials: true` = High). No POST is sent. **Copy curl** gives the Burp/curl confirmation with `Origin: https://evil.example`.
-- **DevTools panel ("Recon Lens" tab in DevTools):** press **Record** to capture the page's real requests via `devtools.network`. Keeps method, path template (`/users/{id}`), status, content type, request header **names**, query and JSON/form body **parameter names**, and sanitized URLs. Header values, cookies, `authorization`/`x-api-key`/`x-csrf-token`, sensitive-looking names, and response bodies are never kept. Static files are skipped, same-site only by default, capped at 2,000 requests. Paths with `{id}` are flagged as IDOR candidates. Copy endpoints / nuclei list, or export JSON (HQ import auto-detects it).
-- **Auto scope badge (opt-in, off by default):** a checkbox in the Kali HQ card. Turning it on requests the optional `tabs` permission; turning it off removes it. While on, a background worker sends **the hostname of every http(s) tab you visit** (never the path or query) to **your own Kali HQ** `/api/ext/scope`, caches each answer for 10 minutes, and shows IN / OUT / !? (conflict) / ? on the toolbar icon. This is the only background activity in the extension.
-- **Local notes:** saves a note, tags, and confidence level per site in local extension storage when explicitly requested. Do not put credentials or sensitive personal data in notes.
-- **JSON/CSV export:** sanitized results for the current page plus the findings list. Notes are excluded unless **Include the loaded note** is checked.
-- **Kali HQ integration:** stores the HQ HTTPS origin, a separate `hqext_` token, and target name in this browser profile's `storage.local`. The user may explicitly check the current host's scope or upload collected sanitized results; local notes are excluded from uploads. The token can only access the scope and import endpoints, not scans, findings, or jobs.
+It is a **triage tool**, not a scanner. It only looks at the page you are on, it sends very few requests, and every finding is a *candidate* that you then confirm by hand (for example in Burp Suite).
 
-The extension uses text-only DOM rendering. Apart from the opt-in auto scope badge, it makes no request to a target or Kali HQ when opened; it only caches the active tab metadata and saved local settings. Every extraction or network action is tied to its own button and requests only the permissions needed for that action. It never exposes cookie values, imports cookies, actively discovers S3 buckets, guesses/tests file paths, or extracts raw emails, phone numbers, or token values. It is intended for authorized assessments.
+<p align="center">
+  <img src="docs/side-panel.png" width="380" alt="Recon Lens side panel showing findings from the test lab">
+  &nbsp;&nbsp;
+  <img src="docs/devtools-panel.png" width="420" alt="Recon Lens DevTools capture panel">
+</p>
+<p align="center"><sub>Left: the side panel after scanning the included test lab (all secrets there are fake). Right: the DevTools capture tab.</sub></p>
 
-## Connect to Kali HQ
+### Features at a glance
 
-1. In Kali HQ **Settings**, create a **Page Inspector extension** token and copy it; it is displayed once.
-2. In the panel's **HQ** tab, enter the trusted HQ HTTPS origin, an existing target folder name, and the `hqext_` token, then select **Save connection** and grant that origin's optional host permission.
-3. Use **Check scope** or **Send results to HQ** when needed. Uploads are explicit, local notes are omitted, a scope **conflict** (one HQ target includes the host, another excludes it) is shown as a warning, uploads whose page host is outside the chosen target's scope are stored with a warning, and the server stores exports under `data/targets/<target>/imports/page-inspector/`.
+| Tab | What you get |
+|---|---|
+| **Overview** | One **Scan page** button that runs everything below, then a single findings list sorted **High → Medium → Low → Info**, with **Copy findings** for your notes. |
+| **Recon** | Page inventory (links, hosts, parameter names, forms, hidden inputs, S3 URLs already on the page), technology clues, HTML comments, and a **Wayback archive** lookup for the whole host. |
+| **JS** | Fetches the page's scripts and finds **secrets** (masked), **API endpoints**, GraphQL operations, dangerous sinks and **source maps**. Endpoints come with copy-as **curl / ffuf / nuclei** buttons. JWTs can be decoded offline. |
+| **Headers** | A graded **security-header audit** (CSP, HSTS, framing, nosniff, Referrer-Policy, COOP/CORP, version disclosure…) and **cookie flags** (Secure / HttpOnly / SameSite). Cookie values are never read. |
+| **Tests** | **Parameter reflections** (where your URL values land in the page: text, attribute, URL, script) and a **CORS probe** (does the server trust any origin, with credentials?). |
+| **HQ** | Per-site notes, JSON/CSV export, and an optional connection to a Kali HQ server (see below). |
+| **DevTools → Recon Lens** | Press **Record** and reload: captures the app's real API calls as endpoint templates (`/users/{id}`), flags likely **IDOR** candidates, and exports endpoint lists. |
 
-The token remains in this browser profile's extension `storage.local`, not browser sync. Revoke it from HQ Settings if the extension profile is lost or the token needs to be invalidated.
+### How findings are graded
 
-## Explicit exclusions and rationale
+Grades are deliberately conservative:
 
-- **Cookie value extraction/import/export is excluded:** cookie values can be bearer credentials. Displaying, copying, or importing them could expose sessions or enable account takeover. The extension requests the optional `cookies` permission only after a click and only for the current host, then keeps metadata/flags without reading or retaining values.
-- **Active S3 discovery and guessed-path checks are excluded:** testing guessed bucket names or paths sends requests beyond resources the user already opened and can turn into unauthorized resource enumeration. The inventory only reports S3 URLs and paths already present in the current page; it does not test whether they are accessible.
-- **Raw email, phone, and token extraction is excluded:** bulk collection or export can expose personal information and authentication material. Secret matches are masked by default with an on-screen-only Reveal; email and phone values are not collected.
+- **High:** a CORS policy that reflects any origin *with* credentials, an `alg:none` JWT, or a high-confidence secret (for example an AWS key or GitHub token in a script).
+- **Medium:** a parameter reflected inside a script or event handler, a session-looking cookie without HttpOnly, a medium-confidence secret.
+- **Low / Info:** missing or weak headers, version banners, technology hints. These are usually out of scope on their own, so you can hide Info with one click.
 
-**Secret reveal is on-screen only:** the raw value is held as a non-enumerable field, so it is dropped by the copies kept in `collected`, JSON/CSV exports, and HQ uploads (covered by tests). Use it only on authorized targets to validate a key.
+Treat everything as a lead to verify, not a confirmed vulnerability.
 
-Endpoint and parameter observations may be included in the sanitized export, but there are no one-click copy-to-fuzzer or wordlist actions. Hidden input values, raw comments, and meta contents are not collected.
-
-For Kali HQ integration, create the separate Page Inspector token in HQ Settings and enter it only with the trusted HQ HTTPS origin. The server stores only its SHA-256 hash. A self-signed certificate on the LAN `:8443` address must be trusted by the browser first; otherwise use the Tailscale HTTPS name with a valid certificate. The extension never disables TLS verification or sends the token over HTTP.
-
-These are intentional data-minimization and scope boundaries, not unfinished buttons. Keep them intact during review. If proposing a change, document the permissions, data collected, and network requests first, and prefer a current-page, explicit-action alternative that avoids exposing reusable credentials or personal data.
-
-## Icon
-
-`icons/make_icons.py` draws the icon (lens + radar sweep) and writes 16/32/48/128 px; rerun it after changing the design.
+---
 
 ## Install
 
-```sh
-./build.sh                               # -> dist/chromium and dist/firefox, each with a real manifest.json
-./build.sh /home/kali/kali-hq-extension  # also refresh the folder Chrome loads
-```
+### Option A: download a release (easiest)
 
-- **Chrome / Brave / Edge:** `chrome://extensions` → Developer mode → **Load unpacked** → select the `dist/chromium` folder (or the refreshed folder). Pick the folder; the file dialog does not show files. After an update, click the reload ↻ icon on the card.
-- **Firefox:** `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → choose `dist/firefox/manifest.json`.
+1. Go to the [**Releases**](../../releases) page and download `Recon-Lens-v<version>.zip`.
+2. Unzip it somewhere **permanent** (for example `Documents/Recon-Lens`). The browser loads the extension from that folder every time it starts, so don't delete or move it afterwards.
+3. Follow the browser steps below, using the `chrome/` or `firefox/` folder from the zip.
 
+### Option B: build from source
 
-## Tests
-
-Run the local, dependency-free unit tests with:
+You need `git` and a POSIX shell (Linux, macOS, WSL or Git Bash on Windows).
 
 ```sh
-npm test
+git clone https://github.com/MRhacker3340/recon-lens.git
+cd recon-lens
+./build.sh
 ```
 
-`npm test` is the supported runner; the directory form `node --test tests/` is not used by this project.
-The portal integration is covered by `scripts/test-page-inspector.py`; interactive browser permission and live-page flows still require manual testing in each supported browser.
+This creates `dist/chromium/` and `dist/firefox/`, each with the right `manifest.json`. (The repository root has no `manifest.json` of its own, so you can't load the root folder directly.)
 
-## Test lab
+### Chrome, Brave, Edge (any Chromium browser)
 
-`testlab/lab.py` is a deliberately vulnerable local site that exercises every feature: reflections, comments, hidden
-inputs, cookie flags, missing headers, a redirect, a HEAD-405 page, fake secrets/JWTs in inline and CDN scripts, an
-exposed and a missing source map, CORS reflect/wildcard/allowlist endpoints, and real API calls for the DevTools panel.
-Every page shows a table of what the extension should report.
+1. Open `chrome://extensions` (Brave: `brave://extensions`, Edge: `edge://extensions`).
+2. Turn on **Developer mode** (top-right toggle).
+3. Click **Load unpacked** and select the **`chrome`** folder from the zip, or **`dist/chromium`** if you built from source. The dialog shows folders only, so you won't see the files inside.
+4. Click the puzzle-piece icon in the toolbar and **pin** Recon Lens (the violet magnifier).
+
+> **"Manifest file is missing"** means you picked the folder one level too high. Select the folder that directly contains `manifest.json`.
+
+### Firefox
+
+1. Open `about:debugging#/runtime/this-firefox`.
+2. Click **Load Temporary Add-on** and choose `manifest.json` inside the `firefox` folder (or `dist/firefox`).
+3. Firefox removes temporary add-ons when it restarts. Load it again after a restart. A permanent install needs the add-on to be signed by Mozilla, which this repository doesn't do.
+
+### Updating
+
+Replace the folder with the new version (or `git pull && ./build.sh`), then click the reload ↻ button on the extension's card. The version is shown in the panel header.
+
+---
+
+## How to use it
+
+1. **Open the page you want to test** and click the Recon Lens toolbar icon. A panel opens on the right and **stays open while you browse**.
+2. If a bar at the top says *Allow the panel to follow the tab*, click **Allow** once. This lets the panel switch to the new page when you navigate.
+3. On **Overview**, press **Scan page**. The first time, the browser asks for access to the site (and to cookie *metadata*). Allow it. The scan runs inventory → headers → cookies → technology → comments → reflections → scripts → source maps, which usually takes a few seconds.
+4. **Read the findings list.** Each item says what was found, where (file, line, header or parameter) and what to check next.
+5. **Dig into a tab** for the full detail:
+   - **JS:** click **Reveal** on a secret to see the full value on screen (never saved or exported), check whether the key is live and in scope, and copy endpoint lists straight into curl, ffuf or nuclei.
+   - **Recon:** press **Search archive.org** to pull the host's historical URLs from the Wayback Machine, grouped into interesting files (`.bak`, `.sql`, `.env`, `.zip`…), admin/API/debug paths, and URLs with parameters.
+   - **Tests:** add a URL parameter with a unique value (for example `?q=rlens123`) and reload to see where it is reflected. Pick an API URL and run the **CORS** probe; **Copy curl** gives the command to confirm it manually.
+   - **Headers:** the full response headers with a grade for each security header, plus the cookie flag table.
+6. **Capture the app's real traffic:** open DevTools (F12) → **Recon Lens** tab → **Record**, then use the app normally. You get a deduplicated list of endpoints with parameter names, and paths with IDs flagged as IDOR candidates. Copy the list or export it as JSON.
+7. **Keep notes** in the **HQ** tab (saved per site in your browser), and export results as JSON or CSV.
+
+### Practice on the included test lab
+
+`testlab/lab.py` is a small, deliberately vulnerable website that triggers every feature: fake secrets and JWTs, reflections, comments, weak headers and cookies, an exposed source map, CORS misconfigurations and real API calls. Each page lists exactly what Recon Lens should report there.
 
 ```sh
-python3 browser-extension/testlab/lab.py          # site :8098 + second "CDN" origin :8099 on all interfaces
-python3 browser-extension/testlab/lab.py --local  # 127.0.0.1 only
-node browser-extension/testlab/labcheck.mjs       # (lab running, --local ok) checks analyze.js against the lab
-node browser-extension/testlab/e2e.mjs            # real headless Chromium + extension + lab (starts its own lab; ports 8098/8099/9335 free)
+python3 testlab/lab.py --local      # http://127.0.0.1:8098 (site) + :8099 (second "CDN" origin)
 ```
 
-`e2e.mjs` builds the extension, grants its optional permissions in a throwaway test copy, opens the lab page and the panel, runs Scan page, CORS, archive, then navigates to `/secure` and `/redirect`, and checks the panel output against the lab's `/expected.json` (every planted bug found, no raw secret ever shown, panel follows the tab, no JS errors). `--screenshot file.png` saves the panel at side-panel width.
+Open http://127.0.0.1:8098/, scan a few pages and compare with the table on each page. **Stop it with Ctrl+C afterwards**: it reflects input unescaped and allows any CORS origin on purpose.
 
-All secrets are fake. The lab reflects input unescaped and allows any CORS origin, so stop it with Ctrl+C after testing.
+---
+
+## Permissions and privacy
+
+Recon Lens asks for as little as possible up front and requests the rest only when you click the button that needs it.
+
+| Permission | When | Why |
+|---|---|---|
+| `activeTab`, `scripting` | always | Read the DOM of the page you clicked the icon on. |
+| `storage` | always | Your notes and settings, kept locally in this browser profile (not synced). |
+| `sidePanel` | always (Chromium) | Show the side panel. |
+| Site access (`http://*/*`, `https://*/*`) | **optional**, asked on first scan, per site | Fetch the page's scripts and headers, run the CORS probe. |
+| `cookies` | **optional**, asked on first scan | Read cookie **flags** only. The value is discarded immediately. |
+| `tabs` | **optional** | Let the panel follow the active tab across navigations. |
+| `web.archive.org` | **optional** | The Wayback lookup. |
+
+What it will **not** do:
+
+- **No background activity:** nothing runs until you press a button. The only exception is the opt-in auto scope badge (see Kali HQ below), which is off by default.
+- **No cookies sent:** every request it makes carries no cookies and no referrer. Headers and CORS results are what an unauthenticated visitor sees.
+- **No cookie values:** they are never read, shown, copied or exported.
+- **Revealed secrets stay on screen:** the full value of a secret is shown only when you click Reveal. It is kept out of exports, uploads and storage (covered by tests).
+- **No email or phone harvesting:** it doesn't collect them, guess paths or brute-force anything, and it doesn't probe S3 buckets. S3 URLs are only listed if they already appear on the page.
+- **No telemetry:** it doesn't send analytics anywhere.
+
+Requests it does send, and only after a click: one GET of the page for headers; GETs of the page's own scripts (max 25, 1 MB each, no query strings); one GET per referenced `.map` file if you ask for that check; one CORS `OPTIONS` + `GET`; one Wayback Machine query.
+
+---
+
+## Optional: Kali HQ integration
+
+The **HQ** tab can connect to *Kali HQ*, the author's self-hosted recon dashboard. It isn't part of this repository, and **you don't need it**: everything above works without it, so you can ignore the Kali HQ card.
+
+If you run a compatible server, you enter its HTTPS address, a target name and a dedicated extension token. You can then:
+
+- check whether the current host is in a target's scope, and
+- upload sanitized scan results to that target.
+
+Both run only when you click. The opt-in **auto scope badge** sends only the hostname of each tab to *your own* server and shows IN / OUT on the toolbar icon. The token can only reach the scope and import endpoints, and it is never sent over plain HTTP.
+
+---
+
+## Development
+
+```
+analyze.js        page/script analysis (secrets, endpoints, headers, reflections, …), pure functions
+sidepanel.*       the side-panel UI
+panel.*           DevTools capture tab (devtools.html/js register it)
+background.js     service worker: opens the panel, optional scope badge
+hq.js             Kali HQ client
+manifest.*.json   per-browser manifests, copied to dist/*/manifest.json by build.sh
+icons/            icons + make_icons.py (redraws them, needs Pillow)
+tests/            unit tests (node:test, no dependencies)
+testlab/          vulnerable lab, lab check, real-browser end-to-end test
+```
+
+```sh
+npm test                              # unit tests (Node 18+)
+node testlab/labcheck.mjs             # with the lab running: checks analyze.js against it
+node testlab/e2e.mjs                  # real headless Chromium + the built extension + the lab
+                                      # needs `chromium` on PATH and ports 8098/8099/9335 free
+./release.sh <folder>                 # builds Recon-Lens-v<version>.zip (chrome/, firefox/, lab, INSTALL.md)
+```
+
+The end-to-end test builds the extension, opens the lab, runs a full scan, the CORS probe and the archive lookup, and checks the panel against the lab's expected results. It also checks that no raw secret is ever shown and that there are no JS errors. Add `--screenshot file.png` to save the panel.
+
+Contributions are welcome. If a change adds a permission, a new kind of request or new collected data, say so in the pull request: keeping the extension minimal and click-driven is a design goal.
+
+---
+
+## Legal
+
+Use Recon Lens **only on systems you own or are explicitly authorized to test**, such as a bug bounty program's in-scope assets under its rules, or a pentest with written permission. You are responsible for how you use it. The findings are heuristics and may contain false positives.

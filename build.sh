@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds loadable copies: dist/chromium and dist/firefox, each with a real manifest.json.
-# Optional: ./build.sh /home/kali/kali-hq-extension  -> also refreshes that Chrome "Load unpacked" folder.
+# Optional: ./build.sh <folder>  -> also copies the Chromium build to the folder Chrome loads unpacked.
 set -eu
 cd "$(dirname "$0")"
 for browser in chromium firefox; do

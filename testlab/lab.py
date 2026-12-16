@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deliberately vulnerable lab for testing the Kali HQ Page Inspector extension.
+"""Deliberately vulnerable lab for testing the Recon Lens extension.
 
-Run:  python3 browser-extension/testlab/lab.py            (site :8098, "cdn" :8099, all interfaces)
-      python3 browser-extension/testlab/lab.py --local    (127.0.0.1 only)
+Run:  python3 testlab/lab.py            (site :8098, "cdn" :8099, all interfaces)
+      python3 testlab/lab.py --local    (127.0.0.1 only)
 Open: http://<this-box>:8098/   (index lists every page + what the extension should report)
 
 All "secrets" here are fake (AWS's documented example key, made-up tokens). Stop it with Ctrl+C when done:

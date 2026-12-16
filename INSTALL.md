@@ -21,7 +21,7 @@ Use it only on targets you are allowed to test.
 
 ## Install: Chrome / Brave / Edge
 
-1. **Copy this whole folder to a permanent place on the laptop** (e.g. `Documents\KaliHQ-Page-Inspector`). Don't load it straight from the network share: the browser reads the files from that path every time it starts, so the extension breaks whenever the share is offline.
+1. **Copy this whole folder to a permanent place on the laptop** (e.g. `Documents\Recon-Lens`). Don't load it straight from the network share: the browser reads the files from that path every time it starts, so the extension breaks whenever the share is offline.
 2. Open `chrome://extensions` (Brave: `brave://extensions`, Edge: `edge://extensions`).
 3. Turn on **Developer mode** (top-right toggle).
 4. Click **Load unpacked** and select the **`chrome`** folder itself. The dialog shows folders only, so you won't see `manifest.json`; that's normal.
@@ -38,7 +38,7 @@ If you see "Manifest file is missing", you selected the wrong folder. Select `ch
 ## First use
 
 1. Open the target page and click the toolbar icon. A panel opens on the right and stays open while you browse.
-2. If a yellow bar says *Allow the panel to follow the tab*, click **Allow** once.
+2. If a bar at the top says *Allow the panel to follow the tab*, click **Allow** once.
 3. Press **Scan page** on the **Overview** tab and allow access to the site when asked. Findings appear by severity.
    - **High / Medium** are candidates. Confirm them in Burp before reporting.
    - **Info** items (missing headers, versions) are usually out of scope on their own.
