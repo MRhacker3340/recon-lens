@@ -1,7 +1,35 @@
+function requestUrl(connection, path) {
+  if (!connection || typeof connection.origin !== "string"
+    || !/^hqext_[A-Za-z0-9_-]{20,}$/.test(connection.token || "")) {
+    throw new TypeError("Invalid Kali HQ connection.");
+  }
+
+  let origin;
+  try {
+    origin = new URL(connection.origin);
+  } catch {
+    throw new TypeError("Invalid Kali HQ connection.");
+  }
+  if (origin.protocol !== "https:" || origin.origin !== connection.origin
+    || origin.pathname !== "/" || origin.search || origin.hash || origin.username || origin.password) {
+    throw new TypeError("Invalid Kali HQ connection.");
+  }
+
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || path.includes("\\")) {
+    throw new TypeError("Invalid Kali HQ request path.");
+  }
+  const url = new URL(path, `${origin.origin}/`);
+  if (url.protocol !== "https:" || url.origin !== origin.origin || url.username || url.password) {
+    throw new TypeError("Invalid Kali HQ request path.");
+  }
+  return url.href;
+}
+
 export async function hqRequest(connection, path, options = {}, timeoutMs = 10_000) {
+  const url = requestUrl(connection, path);
   let response;
   try {
-    response = await fetch(`${connection.origin}${path}`, {
+    response = await fetch(url, {
       method: options.method || "GET",
       body: options.body,
       credentials: "omit",
