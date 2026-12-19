@@ -66,6 +66,56 @@ export function sanitizeUrl(value) {
   }
 }
 
+const SENSITIVE_HEADER_NAMES = new Set([
+  "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-csrf-token",
+]);
+
+function sanitizeExportText(value) {
+  let text = String(value).replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
+    const trailing = match.match(/[),.;!?]+$/)?.[0] || "";
+    const url = trailing ? match.slice(0, -trailing.length) : match;
+    return `${sanitizeUrl(url) || url}${trailing}`;
+  });
+  text = text.replace(/-----BEGIN [^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\r\n]*PRIVATE KEY-----|$)/gi, "[REDACTED PRIVATE KEY]");
+  for (const signature of SECRET_SIGNATURES) {
+    signature.pattern.lastIndex = 0;
+    text = text.replace(signature.pattern, "[REDACTED]");
+  }
+  text = text.replace(/\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-csrf-token)\s*:\s*[^\r\n]*/gi,
+    "$1: [REDACTED]");
+  text = text.replace(/(^|[?&\s{,])(["']?)([A-Za-z0-9_.-]+)\2(\s*[:=]\s*)(["']?)([^"'`,;&\r\n}&]*)(["']?)/g,
+    (match, prefix, keyQuote, key, separator, valueQuote, value, endQuote) => (
+      sensitiveParameter(key)
+        ? `${prefix}${keyQuote}${key}${keyQuote}${separator}${valueQuote}[REDACTED]${endQuote}`
+        : match
+    ));
+  return text;
+}
+
+export function sanitizeExportData(value, key = "") {
+  if (sensitiveParameter(key)) return "[REDACTED]";
+  if (typeof value === "string") return sanitizeExportText(value);
+  if (Array.isArray(value)) {
+    if (value.every((entry) => Array.isArray(entry) && entry.length === 2)) {
+      return value.map(([name, entry]) => {
+        const header = String(name).toLowerCase();
+        return [
+          sanitizeExportData(name),
+          SENSITIVE_HEADER_NAMES.has(header) ? "[REDACTED]" : sanitizeExportData(entry, header),
+        ];
+      });
+    }
+    return value.map((entry) => sanitizeExportData(entry));
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([name, entry]) => [
+      name,
+      SENSITIVE_HEADER_NAMES.has(name.toLowerCase()) ? "[REDACTED]" : sanitizeExportData(entry, name),
+    ]));
+  }
+  return value;
+}
+
 export function pageRequestUrl(value) {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol)) {
@@ -489,6 +539,24 @@ export function analyzeClientSideHints(source) {
   ].filter((hint) => hint.count > 0);
 }
 
+export function findMessageListenerCandidates(source, contextLength = 500) {
+  const text = String(source);
+  const windowSize = Math.max(100, Math.min(Number.isInteger(contextLength) ? contextLength : 500, 1000));
+  const listenerPattern = /addEventListener\s*\(\s*["'`]message["'`]|(?:\bonmessage\b|\.[\w$]+\.onmessage)\s*=/g;
+  const candidates = [];
+  for (const match of text.matchAll(listenerPattern)) {
+    const context = text.slice(match.index, match.index + windowSize);
+    if (/\.origin\b/.test(context)) continue;
+    const lineStart = text.lastIndexOf("\n", match.index - 1);
+    candidates.push({
+      line: text.slice(0, match.index).split("\n").length,
+      column: match.index - lineStart,
+      contextLength: windowSize,
+    });
+  }
+  return candidates;
+}
+
 export function archiveSearchUrl(value) {
   const page = pageRequestUrl(value);
   const pagePath = page.pathname.endsWith("/") ? page.pathname : `${page.pathname}*`;
@@ -682,11 +750,10 @@ export function buildFindings(c) {
   for (const m of c.sourceMaps || []) {
     if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, "Download it and grep the original source for secrets and routes.");
   }
-  for (const h of c.clientHints || []) {
-    const map = Object.fromEntries(h.hints.map((x) => [x.type, x.count]));
-    if (map["message listeners"] && !map["origin-check references"]) {
-      add("medium", "JavaScript", "postMessage listener with no origin check nearby", h.source, "Candidate: inspect the handler and send a message from another origin.");
-    }
+  for (const candidate of c.clientCandidates || []) {
+    add("low", "JavaScript", "Message listener without a nearby origin-check reference (candidate)",
+      `${candidate.source}:${candidate.line}:${candidate.column}`,
+      `Static heuristic only: no .origin reference was found in the next ${candidate.contextLength} characters. Review the listener and any delegated validation manually; no message was sent.`);
   }
   for (const r of c.reflections || []) {
     if (r.rank === "high") add("medium", "Reflections", `Parameter "${r.param}" reflected in ${r.context}`, r.tag ? `<${r.tag}>` : "", "Candidate XSS: try a marker like x\"'<y in Burp.");

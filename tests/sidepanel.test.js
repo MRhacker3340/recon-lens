@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 // Export's 30 s revokeObjectURL timer would keep node alive; unref it in tests only.
 const realSetTimeout = globalThis.setTimeout;
@@ -32,8 +33,16 @@ function element() {
   return {
     children: [],
     listeners: new Map(),
+    attributes: new Map(),
+    dataset: {},
     addEventListener(name, callback) {
       this.listeners.set(name, callback);
+    },
+    setAttribute(name, value) {
+      this.attributes.set(name, String(value));
+    },
+    focus() {
+      this.focused = true;
     },
     append(...children) {
       this.children.push(...children);
@@ -66,6 +75,7 @@ function response({ status = 200, headers = [], type = "basic", body = null, jso
 const ids = [
   "inventory-button", "inventory-status", "inventory-results", "sourcemaps-button",
   "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
+  "export-findings-button", "findings-export-status",
   "tabs-access", "tabs-access-button", "target-host", "version",
   "headers-button", "headers-status", "headers-results",
   "cookies-button", "cookies-status", "cookies-results",
@@ -82,13 +92,29 @@ const ids = [
   "cors-button", "cors-url", "cors-results", "cors-status",
 ];
 for (const id of ids) elements.set(id, element());
+const tabNames = ["overview", "recon", "js", "headers", "tests", "notes"];
+const tabButtons = tabNames.map((name, index) => {
+  const button = element();
+  button.dataset.tab = name;
+  button.setAttribute("aria-selected", String(index === 0));
+  button.setAttribute("tabindex", index === 0 ? "0" : "-1");
+  return button;
+});
+const tabPanels = tabNames.map((name, index) => {
+  const panel = element();
+  panel.dataset.panel = name;
+  panel.hidden = index !== 0;
+  return panel;
+});
 
 globalThis.location = { search: "", origin: "chrome-extension://test-id" };
 globalThis.document = {
   getElementById(id) {
     return elements.get(id) || null;
   },
-  querySelectorAll() {
+  querySelectorAll(selector) {
+    if (selector === ".tabs button[data-tab]") return tabButtons;
+    if (selector === ".tab-panel") return tabPanels;
     return [];
   },
   createElement() {
@@ -151,6 +177,52 @@ globalThis.browser = {
 
 await import("../sidepanel.js");
 
+test("side-panel tabs support roving keyboard focus and labelled panels", () => {
+  let prevented = false;
+  tabButtons[0].listeners.get("keydown")({
+    key: "ArrowRight",
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(tabButtons[1].attributes.get("aria-selected"), "true");
+  assert.equal(tabButtons[1].attributes.get("tabindex"), "0");
+  assert.equal(tabButtons[1].focused, true);
+  assert.equal(tabPanels[1].hidden, false);
+  tabButtons[1].listeners.get("keydown")({ key: "End", preventDefault() {} });
+  assert.equal(tabButtons.at(-1).attributes.get("aria-selected"), "true");
+  tabButtons.at(-1).listeners.get("keydown")({ key: "ArrowRight", preventDefault() {} });
+  assert.equal(tabButtons[0].attributes.get("aria-selected"), "true");
+  assert.equal(tabPanels[0].hidden, false);
+});
+
+test("side-panel markup has named tabs, live statuses, visible focus, and narrow layouts", () => {
+  const html = readFileSync(new URL("../sidepanel.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../sidepanel.css", import.meta.url), "utf8");
+  assert.match(html, /<h1 class="eyebrow">RECON LENS/);
+  assert.match(html, /<nav class="tabs" role="tablist" aria-label="Recon Lens sections">/);
+  for (const name of tabNames) {
+    assert.match(html, new RegExp(`id="tab-${name}"[^>]*aria-controls="panel-${name}"`));
+    assert.match(html, new RegExp(`id="panel-${name}"[^>]*aria-labelledby="tab-${name}"`));
+  }
+  assert.doesNotMatch(html, /class="status" role="status" aria-live="polite"(?! aria-atomic="true")/);
+  assert.match(css, /:focus-visible/);
+  assert.match(css, /@media \(max-width: 420px\)/);
+  const tokens = Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map(([, name, color]) => [name, color]));
+  const luminance = (color) => {
+    const channels = [1, 3, 5].map((index) => Number.parseInt(color.slice(index, index + 2), 16) / 255);
+    const linear = channels.map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const contrast = (foreground, background) => {
+    const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+    return (values[0] + 0.05) / (values[1] + 0.05);
+  };
+  for (const token of ["accent", "accent-2", "high", "low", "info"]) {
+    assert.ok(contrast("#ffffff", tokens[token]) >= 4.5, `${token} text contrast`);
+  }
+  assert.ok(contrast(tokens.muted, tokens.panel) >= 4.5, "muted text contrast");
+});
+
 async function click(id) {
   const callback = elements.get(id).listeners.get("click");
   assert.ok(callback, `no click handler for ${id}`);
@@ -163,6 +235,42 @@ test("cached active-tab metadata lets header permission request happen first", a
   await click("headers-button");
   assert.deepEqual(events.slice(0, 2), ["permissions.request", "fetch:GET"]);
   assert.equal(events.includes("tabs.query"), false);
+});
+
+test("overview scan does not fetch scripts until the separate review action", async () => {
+  scriptResult = {
+    pageUrl: "https://example.test/page",
+    title: "Test",
+    links: [],
+    linksTruncated: false,
+    forms: [],
+    scripts: ["https://cdn.example.test/app.js"],
+    scriptsTruncated: false,
+    generators: [],
+    markers: [],
+    comments: [],
+    hits: [],
+    metaNames: [],
+    commentCount: 0,
+    todoCount: 0,
+    fixmeCount: 0,
+    urlMentionCount: 0,
+  };
+  fetchHandler = async () => response();
+  const requestedUrls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (...args) => {
+    requestedUrls.push(String(args[0]));
+    return originalFetch(...args);
+  };
+  try {
+    await click("scan-button");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(requestedUrls.some((url) => url.includes("cdn.example.test")), false);
+  assert.equal(elements.get("scripts-scan-button").disabled, true);
+  assert.match(elements.get("scan-status").textContent, /JavaScript review is separate/);
 });
 
 test("script review lists sources first and requests host access before fetching", async () => {
@@ -316,6 +424,44 @@ test("archive permission request precedes the archive fetch", async () => {
   fetchHandler = async () => response({ json: [] });
   await click("archive-button");
   assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
+});
+
+test("full and findings-only exports sanitize secrets and keep findings export dedicated", async () => {
+  const cookieSecret = "cookie-secret-canary";
+  const noteSecret = "notes-secret-canary-1234";
+  fetchHandler = async () => response({
+    headers: [["set-cookie", `sid=${cookieSecret}`], ["server", "nginx/1.2"]],
+  });
+  await click("headers-button");
+  elements.get("note-text").value = `password = "${noteSecret}"`;
+  elements.get("include-notes").checked = true;
+  await click("save-note-button");
+
+  const originalCreate = URL.createObjectURL;
+  let exported = "";
+  URL.createObjectURL = (blob) => {
+    exported = blob;
+    return "blob:test";
+  };
+  try {
+    await click("export-json-button");
+    const fullExport = await exported.text();
+    assert.equal(fullExport.includes(cookieSecret), false);
+    assert.equal(fullExport.includes(noteSecret), false);
+    assert.match(fullExport, /recon-lens\/export\/v1/);
+
+    await click("export-findings-button");
+    const findingsExport = await exported.text();
+    const findings = JSON.parse(findingsExport);
+    assert.equal(findings.schema, "recon-lens/findings/v1");
+    assert.ok(Array.isArray(findings.findings));
+    assert.equal(Object.hasOwn(findings, "results"), false);
+    assert.equal(findingsExport.includes(cookieSecret), false);
+    assert.equal(findingsExport.includes(noteSecret), false);
+    assert.match(elements.get("findings-export-status").textContent, /findings JSON/);
+  } finally {
+    URL.createObjectURL = originalCreate;
+  }
 });
 
 function findAll(node, predicate, found = []) {

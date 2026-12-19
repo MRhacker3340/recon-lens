@@ -97,10 +97,10 @@ Replace the folder with the new version (or `git pull && ./build.sh`), then clic
 
 1. **Open the page you want to test** and click the Recon Lens toolbar icon. A panel opens on the right and **stays open while you browse**.
 2. If a bar at the top says *Allow the panel to follow the tab*, click **Allow** once. This lets the panel switch to the new page when you navigate.
-3. On **Overview**, press **Scan page**. The first time, the browser asks for access to the site (and to cookie *metadata*). Allow it. The scan runs inventory → headers → cookies → technology → comments → reflections → scripts → source maps, which usually takes a few seconds.
+3. On **Overview**, press **Scan page**. The first time, the browser asks for access to the site (and to cookie *metadata*). Allow it. The scan runs inventory → headers → cookies → technology → comments → reflections. JavaScript and source-map checks remain separate, user-initiated actions.
 4. **Read the findings list.** Each item says what was found, where (file, line, header or parameter) and what to check next.
 5. **Dig into a tab** for the full detail:
-   - **JS:** click **Reveal** on a secret to see the full value on screen (never saved or exported), check whether the key is live and in scope, and copy endpoint lists straight into curl, ffuf or nuclei.
+   - **JS:** first list the current page's scripts and review their origins. Choose **Grant access and scan listed scripts** to inspect them. Click **Check listed source maps** separately if desired. Candidate hints are static leads, not confirmed vulnerabilities. **Reveal** shows a matched secret on screen only (never saved or exported).
    - **Recon:** press **Search archive.org** to pull the host's historical URLs from the Wayback Machine, grouped into interesting files (`.bak`, `.sql`, `.env`, `.zip`…), admin/API/debug paths, and URLs with parameters.
    - **Tests:** add a URL parameter with a unique value (for example `?q=rlens123`) and reload to see where it is reflected. Pick an API URL and run the **CORS** probe; **Copy curl** gives the command to confirm it manually.
    - **Headers:** the full response headers with a grade for each security header, plus the cookie flag table.

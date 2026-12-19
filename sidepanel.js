@@ -13,6 +13,7 @@ import {
   extractJsEndpoints,
   extractParameterNames,
   formatEndpoints,
+  findMessageListenerCandidates,
   findSecretIndicators,
   findSourceMapReference,
   analyzeClientSideHints,
@@ -21,6 +22,7 @@ import {
   pageRequestUrl,
   rankReflection,
   sanitizeUrl,
+  sanitizeExportData,
   sensitiveParameter,
 } from "./analyze.js";
 
@@ -39,6 +41,7 @@ const collected = {
   endpoints: null,
   sourceMaps: null,
   clientHints: null,
+  clientCandidates: null,
   annotations: null,
   note: null,
 };
@@ -590,6 +593,8 @@ async function listScripts() {
   collected.endpoints = null;
   collected.sourceMaps = null;
   collected.clientHints = null;
+  collected.clientCandidates = null;
+  collected.jwtFlags = null;
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
   const { tab, data } = await extractFromActiveTab(collectPageScripts);
@@ -653,6 +658,7 @@ async function scanListedScripts() {
   const operations = new Set();
   const sourceMaps = [];
   const clientHints = [];
+  const clientCandidates = [];
   let truncatedFiles = 0;
   let endpointListTruncated = false;
 
@@ -703,6 +709,9 @@ async function scanListedScripts() {
     }
     const hints = analyzeClientSideHints(source);
     if (hints.length) clientHints.push({ source: sourceLabel, hints });
+    for (const candidate of findMessageListenerCandidates(source)) {
+      clientCandidates.push({ ...candidate, source: sourceLabel });
+    }
   };
 
   for (const [index, source] of pending.data.inlineScripts.entries()) {
@@ -738,6 +747,7 @@ async function scanListedScripts() {
   collected.sourceMaps = sourceMaps;
   collected.jwtFlags = jwtFlags;
   collected.clientHints = clientHints;
+  collected.clientCandidates = clientCandidates;
   addGroup(results, `INDICATORS · ${findings.filter((item) => !item.startsWith("Skipped")).length}`, secretRows);
   if (!findings.length) addGroup(results, "RESULT", ["No configured indicators found in the inspected scripts."]);
   const capNote = pending.data.scriptsTruncated || pending.omittedAssets
@@ -784,6 +794,12 @@ async function scanListedScripts() {
     results,
     "CLIENT-SIDE REVIEW HINTS · COUNTS ONLY",
     clientHints.flatMap((item) => item.hints.map((hint) => `${item.source} · ${hint.type}: ${hint.count}`)),
+  );
+  addGroup(
+    results,
+    `MESSAGE LISTENER CANDIDATES · ${clientCandidates.length} · STATIC HEURISTIC`,
+    clientCandidates.map((candidate) =>
+      `${candidate.source}:${candidate.line}:${candidate.column} · no .origin reference within ${candidate.contextLength} characters · review manually`),
   );
   setStatus(
     "scripts-status",
@@ -1155,7 +1171,7 @@ async function deleteNote() {
 
 function exportPayload() {
   const results = {};
-  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
+  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
     if (collected[section] !== null) results[section] = collected[section];
   }
   if (byId("include-notes").checked && collected.note) results.note = collected.note;
@@ -1163,17 +1179,28 @@ function exportPayload() {
   if (!Object.keys(results).length) {
     throw new Error("Run an inspection action before exporting.");
   }
-  return {
+  return sanitizeExportData({
     schema: "recon-lens/export/v1",
     exportedAt: new Date().toISOString(),
     pageUrl: collected.pageUrl,
     results,
-  };
+  });
 }
 
 function csvEscape(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return `"${String(text ?? "").replaceAll('"', '""')}"`;
+}
+
+function downloadBlob(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
 }
 
 function downloadExport(format) {
@@ -1188,16 +1215,21 @@ function downloadExport(format) {
   const blob = new Blob([format === "csv" ? `\uFEFF${body}` : body], {
     type: format === "json" ? "application/json" : "text/csv;charset=utf-8",
   });
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = `recon-lens-${new Date().toISOString().slice(0, 10)}.${format}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+  downloadBlob(blob, `recon-lens-${new Date().toISOString().slice(0, 10)}.${format}`);
   const note = byId("include-notes").checked && payload.results.note ? " The saved note was included." : "";
   setStatus("export-status", `Prepared sanitized ${format.toUpperCase()} export.${note}`, "good");
+}
+
+function downloadFindingsExport() {
+  const payload = sanitizeExportData({
+    schema: "recon-lens/findings/v1",
+    exportedAt: new Date().toISOString(),
+    pageUrl: collected.pageUrl,
+    findings: buildFindings(collected),
+  });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  downloadBlob(blob, `recon-lens-findings-${new Date().toISOString().slice(0, 10)}.json`);
+  setStatus("findings-export-status", `Prepared sanitized findings JSON with ${payload.findings.length} candidate(s).`, "good");
 }
 
 async function bindAction(buttonId, statusId, action) {
@@ -1233,6 +1265,7 @@ await bindAction("save-note-button", "notes-status", saveNote);
 await bindAction("delete-note-button", "notes-status", deleteNote);
 await bindAction("export-json-button", "export-status", () => downloadExport("json"));
 await bindAction("export-csv-button", "export-status", () => downloadExport("csv"));
+await bindAction("export-findings-button", "findings-export-status", downloadFindingsExport);
 // ---------------------------------------------------------------- findings, scan, tabs, tracking
 function renderFindings() {
   const container = byId("findings");
@@ -1299,7 +1332,6 @@ async function runScan() {
   const steps = [
     ["Inventory", runInventory], ["Headers", runHeaderCheck], ["Cookies", runCookieCheck],
     ["Technology", runTechnologyCheck], ["Comments", runAnnotationReview], ["Reflections", runReflectionCheck],
-    ["Scripts", listScripts], ["Script scan", scanListedScripts],
   ];
   const failed = [];
   try {
@@ -1312,29 +1344,41 @@ async function runScan() {
       }
       renderFindings();
     }
-    if (collected.sourceMaps?.length) {
-      setStatus("scan-status", "Scanning · Source maps…");
-      try {
-        await checkSourceMaps();
-      } catch (error) {
-        failed.push(`Source maps: ${error?.message || "failed"}`);
-      }
-    }
   } finally {
     scanning = false;
     renderFindings();
   }
   const total = buildFindings(collected).length;
-  setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
+  setStatus("scan-status", `Scan finished · ${total} finding(s). JavaScript review is separate.${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
     failed.length ? "warn" : "good");
 }
 
-for (const tabButton of document.querySelectorAll(".tabs button[data-tab]")) {
-  tabButton.addEventListener("click", () => {
-    for (const other of document.querySelectorAll(".tabs button[data-tab]")) {
-      other.setAttribute("aria-selected", String(other === tabButton));
-    }
-    for (const panel of document.querySelectorAll(".tab-panel")) panel.hidden = panel.dataset.panel !== tabButton.dataset.tab;
+const tabButtons = [...document.querySelectorAll(".tabs button[data-tab]")];
+function activateTab(tabButton) {
+  for (const other of tabButtons) {
+    const selected = other === tabButton;
+    other.setAttribute("aria-selected", String(selected));
+    other.setAttribute("tabindex", selected ? "0" : "-1");
+  }
+  for (const panel of document.querySelectorAll(".tab-panel")) {
+    panel.hidden = panel.dataset.panel !== tabButton.dataset.tab;
+  }
+}
+
+for (const tabButton of tabButtons) {
+  tabButton.addEventListener("click", () => activateTab(tabButton));
+  tabButton.addEventListener("keydown", (event) => {
+    const selectedIndex = tabButtons.indexOf(tabButton);
+    let nextIndex;
+    if (event.key === "ArrowRight") nextIndex = (selectedIndex + 1) % tabButtons.length;
+    else if (event.key === "ArrowLeft") nextIndex = (selectedIndex - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabButtons.length - 1;
+    else return;
+    event.preventDefault();
+    const next = tabButtons[nextIndex];
+    activateTab(next);
+    next.focus();
   });
 }
 
