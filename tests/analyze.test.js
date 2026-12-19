@@ -9,7 +9,6 @@ import {
   archiveSearchUrl,
   archiveSnapshotUrl,
   analyzeCookieFlags,
-  badgeFor,
   classifyComment,
   classifyCors,
   detectTechnologies,
@@ -18,6 +17,7 @@ import {
   extractJsEndpoints,
   extractParameterNames,
   extractPostDataNames,
+  findMessageListenerCandidates,
   formatEndpoints,
   findSecretIndicators,
   isSourceMapBody,
@@ -28,6 +28,7 @@ import {
   pathTemplate,
   rankReflection,
   sanitizeUrl,
+  sanitizeExportData,
   securityHeaderStatus,
   sensitiveParameter,
   stripDevtoolsHeaders,
@@ -49,6 +50,36 @@ test("URL display keeps useful non-secret parameter names and values", () => {
     sanitizeUrl("https://example.test/?api_key=one&access-key=two&session_id=three&SAMLResponse=four"),
     "https://example.test/?api_key=%5BREDACTED%5D&access-key=%5BREDACTED%5D&session_id=%5BREDACTED%5D&SAMLResponse=%5BREDACTED%5D",
   );
+});
+
+test("export sanitization masks credential fields, known secret patterns, headers, and URL secrets", () => {
+  const canary = `ghp_${"x".repeat(30)}`;
+  const safe = sanitizeExportData({
+    pageUrl: `https://${"user"}:${"not-secret"}@example.test/page?token=private&view=public`,
+    credentials: { password: "password-canary", api_key: canary },
+    headers: [["set-cookie", "sid=session-canary"], ["server", "nginx/1.2"]],
+    responseHeaders: {
+      "set-cookie": "sid=object-cookie-canary",
+      cookie: "sid=object-request-canary",
+      "proxy-authorization": "Basic object-auth-canary",
+    },
+    note: `api_key = "${canary}"`,
+    authorization: canary,
+    keyMaterial: [
+      "-----BEGIN DSA PRIVATE KEY-----\ndsa-body-canary\n-----END DSA PRIVATE KEY-----",
+      "-----BEGIN ENCRYPTED PRIVATE KEY-----\nencrypted-body-canary\n-----END ENCRYPTED PRIVATE KEY-----",
+    ],
+  });
+  const json = JSON.stringify(safe);
+  for (const secret of [
+    canary, "password-canary", "private", "session-canary", "not-secret",
+    "object-cookie-canary", "object-request-canary", "object-auth-canary",
+    "dsa-body-canary", "encrypted-body-canary",
+  ]) {
+    assert.equal(json.includes(secret), false, `${secret} must be redacted`);
+  }
+  assert.match(json, /view=public/);
+  assert.match(json, /nginx\/1\.2/);
 });
 
 test("header checks account for HTTPS and CSP frame-ancestors", () => {
@@ -241,13 +272,6 @@ test("DevTools capture templates paths and retains only safe header/body names",
   );
 });
 
-test("scope badge maps all expected statuses", () => {
-  assert.deepEqual(badgeFor("in scope"), { text: "IN", color: "#10b981" });
-  assert.deepEqual(badgeFor("out of scope"), { text: "OUT", color: "#ef4444" });
-  assert.deepEqual(badgeFor("conflict"), { text: "!?", color: "#f59e0b" });
-  assert.deepEqual(badgeFor("unknown"), { text: "?", color: "#71717a" });
-});
-
 test("source map detection reports references without exposing source values", () => {
   assert.equal(
     findSourceMapReference("/*# sourceMappingURL=app.js.map */", "https://cdn.example.test/js/app.js"),
@@ -271,6 +295,21 @@ test("client-side hints report counts, not source snippets", () => {
     { type: "eval references", count: 1 },
     { type: "location references", count: 1 },
   ]);
+});
+
+test("message-listener candidate points to the source location and checks only bounded nearby text", () => {
+  const source = `const before = true;\nwindow.addEventListener("message", handler);\nconst after = true;`;
+  assert.deepEqual(findMessageListenerCandidates(source), [{ line: 2, column: 8, contextLength: 500 }]);
+  assert.deepEqual(
+    findMessageListenerCandidates('window.addEventListener("message", event => { if (event.origin === allowed) handle(event); });'),
+    [],
+  );
+  const findings = buildFindings({
+    clientCandidates: [{ source: "app.js", line: 2, column: 8, contextLength: 500 }],
+  });
+  assert.equal(findings[0].severity, "low");
+  assert.match(findings[0].evidence, /app\.js:2:8/);
+  assert.match(findings[0].confirm, /Static heuristic only.*no message was sent/);
 });
 
 test("page requests omit query, fragment, and URL credentials", () => {

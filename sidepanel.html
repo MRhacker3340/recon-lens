@@ -10,7 +10,7 @@
     <header class="topbar">
       <img class="brand-mark" src="icons/icon-48.png" alt="" aria-hidden="true">
       <div class="target">
-        <p class="eyebrow">RECON LENS <span id="version"></span></p>
+        <h1 class="eyebrow">RECON LENS <span id="version"></span></h1>
         <p id="target-host" class="target-host">No page selected</p>
       </div>
     </header>
@@ -19,97 +19,106 @@
       <button id="tabs-access-button" type="button" class="inline-button">Allow</button>
     </div>
 
-    <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
-      <button role="tab" data-tab="recon">Recon</button>
-      <button role="tab" data-tab="js">JS</button>
-      <button role="tab" data-tab="headers">Headers</button>
-      <button role="tab" data-tab="tests">Tests</button>
-      <button role="tab" data-tab="hq">HQ</button>
+    <nav class="tabs" role="tablist" aria-label="Recon Lens sections">
+      <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-controls="panel-overview" aria-selected="true" tabindex="0">Overview</button>
+      <button id="tab-recon" type="button" role="tab" data-tab="recon" aria-controls="panel-recon" aria-selected="false" tabindex="-1">Recon</button>
+      <button id="tab-js" type="button" role="tab" data-tab="js" aria-controls="panel-js" aria-selected="false" tabindex="-1">JavaScript</button>
+      <button id="tab-headers" type="button" role="tab" data-tab="headers" aria-controls="panel-headers" aria-selected="false" tabindex="-1">Headers</button>
+      <button id="tab-tests" type="button" role="tab" data-tab="tests" aria-controls="panel-tests" aria-selected="false" tabindex="-1">Tests</button>
+      <button id="tab-notes" type="button" role="tab" data-tab="notes" aria-controls="panel-notes" aria-selected="false" tabindex="-1">Notes &amp; Export</button>
     </nav>
 
     <main>
       <!-- OVERVIEW -->
-      <section class="tab-panel" data-panel="overview">
+      <section id="panel-overview" class="tab-panel" data-panel="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+        <h2 class="sr-only">Overview</h2>
         <div class="scan-bar">
           <button id="scan-button" type="button" class="primary">Scan page</button>
-          <span class="muted small">Inventory, headers, cookies, tech, comments, reflections, scripts, source maps</span>
+          <span class="muted small">Inventory, headers, cookies, technology, comments and reflections. Script review is separate.</span>
         </div>
-        <p id="scan-status" class="status" role="status" aria-live="polite"></p>
+        <p id="scan-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         <div id="severity-counts" class="sev-counts"></div>
         <div class="filter-row">
           <label class="check-label"><input id="hide-info" type="checkbox"> Hide Info</label>
           <button id="copy-findings-button" type="button" class="inline-button">Copy findings</button>
         </div>
-        <div id="findings" class="findings" aria-live="polite">
+        <div class="filter-row">
+          <button id="export-findings-button" type="button" class="secondary-button">Export findings JSON</button>
+          <p id="findings-export-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+        </div>
+        <div id="findings" class="findings" role="region" aria-label="Findings">
           <p class="empty">Press <b>Scan page</b> to analyse the current tab. Use only on authorized targets.</p>
         </div>
       </section>
 
       <!-- RECON -->
-      <section class="tab-panel" data-panel="recon" hidden>
+      <section id="panel-recon" class="tab-panel" data-panel="recon" role="tabpanel" aria-labelledby="tab-recon" tabindex="0" hidden>
+        <h2 class="sr-only">Recon</h2>
         <details class="card" open>
           <summary>Page inventory <span class="muted">links · forms · params · hidden inputs</span></summary>
           <button id="inventory-button" type="button">Extract inventory</button>
-          <p id="inventory-status" class="status" role="status" aria-live="polite"></p>
+          <p id="inventory-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="inventory-results" class="results"></div>
         </details>
         <details class="card" open>
           <summary>Technology <span class="muted">DOM markers · generator · script paths</span></summary>
           <button id="technology-button" type="button">Detect technologies</button>
-          <p id="technology-status" class="status" role="status" aria-live="polite"></p>
+          <p id="technology-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="technology-results" class="results"></div>
         </details>
         <details class="card" open>
           <summary>HTML comments &amp; meta</summary>
           <button id="annotations-button" type="button">Read comments</button>
-          <p id="annotations-status" class="status" role="status" aria-live="polite"></p>
+          <p id="annotations-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="annotations-results" class="results"></div>
         </details>
         <details class="card" open>
           <summary>Web archive <span class="muted">whole host, like waybackurls</span></summary>
           <button id="archive-button" type="button">Search archive.org</button>
-          <p id="archive-status" class="status" role="status" aria-live="polite"></p>
+          <p id="archive-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="archive-results" class="results"></div>
         </details>
       </section>
 
       <!-- JAVASCRIPT -->
-      <section class="tab-panel" data-panel="js" hidden>
+      <section id="panel-js" class="tab-panel" data-panel="js" role="tabpanel" aria-labelledby="tab-js" tabindex="0" hidden>
+        <h2 class="sr-only">JavaScript review</h2>
         <div class="card flat">
           <div class="button-row">
-            <button id="scripts-list-button" type="button">1 · List scripts</button>
-            <button id="scripts-scan-button" type="button" class="secondary-button" disabled>2 · Grant + scan</button>
-            <button id="sourcemaps-button" type="button" class="secondary-button" disabled>3 · Check .map files</button>
+            <button id="scripts-list-button" type="button" aria-label="List current page scripts">1 · List scripts</button>
+            <button id="scripts-scan-button" type="button" class="secondary-button" disabled>2 · Grant access and scan listed scripts</button>
+            <button id="sourcemaps-button" type="button" class="secondary-button" disabled>3 · Check listed source maps</button>
           </div>
-          <p class="muted small">Secrets are masked (Reveal shows them here only), endpoints resolve against the page origin.</p>
-          <p id="scripts-status" class="status" role="status" aria-live="polite"></p>
+          <p class="muted small">Review the listed script origins before choosing to scan. Matches are heuristic; secrets are masked and source maps are checked only on request.</p>
+          <p id="scripts-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="scripts-results" class="results"></div>
         </div>
       </section>
 
       <!-- HEADERS & COOKIES -->
-      <section class="tab-panel" data-panel="headers" hidden>
+      <section id="panel-headers" class="tab-panel" data-panel="headers" role="tabpanel" aria-labelledby="tab-headers" tabindex="0" hidden>
+        <h2 class="sr-only">Headers and cookies</h2>
         <details class="card" open>
           <summary>Security headers <span class="muted">unauthenticated GET, values graded</span></summary>
           <button id="headers-button" type="button">Audit headers</button>
-          <p id="headers-status" class="status" role="status" aria-live="polite"></p>
+          <p id="headers-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="headers-results" class="results"></div>
         </details>
         <details class="card" open>
           <summary>Cookie flags <span class="muted">values never read</span></summary>
           <button id="cookies-button" type="button">Review cookies</button>
-          <p id="cookies-status" class="status" role="status" aria-live="polite"></p>
+          <p id="cookies-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="cookies-results" class="results"></div>
         </details>
       </section>
 
       <!-- TESTS -->
-      <section class="tab-panel" data-panel="tests" hidden>
+      <section id="panel-tests" class="tab-panel" data-panel="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
+        <h2 class="sr-only">Tests</h2>
         <details class="card" open>
           <summary>Parameter reflections <span class="muted">no requests</span></summary>
           <button id="reflections-button" type="button">Check reflections</button>
-          <p id="reflections-status" class="status" role="status" aria-live="polite"></p>
+          <p id="reflections-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="reflections-results" class="results"></div>
         </details>
         <details class="card" open>
@@ -117,14 +126,15 @@
           <label class="field-label" for="cors-url">URL to check (endpoints appear after a JS scan)</label>
           <select id="cors-url" aria-label="URL to check for CORS"></select>
           <button id="cors-button" type="button">Probe CORS</button>
-          <p id="cors-status" class="status" role="status" aria-live="polite"></p>
+          <p id="cors-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="cors-results" class="results"></div>
         </details>
         <p class="muted small pad">Network capture lives in DevTools → <b>Recon Lens</b> tab (Record, then reload).</p>
       </section>
 
-      <!-- NOTES & HQ -->
-      <section class="tab-panel" data-panel="hq" hidden>
+      <!-- NOTES & EXPORT -->
+      <section id="panel-notes" class="tab-panel" data-panel="notes" role="tabpanel" aria-labelledby="tab-notes" tabindex="0" hidden>
+        <h2 class="sr-only">Notes and export</h2>
         <details class="card" open>
           <summary>Notes for this site</summary>
           <label class="field-label" for="note-text">Note</label>
@@ -140,7 +150,7 @@
             <button id="load-note-button" type="button" class="secondary-button">Load</button>
             <button id="delete-note-button" type="button" class="danger-button">Delete</button>
           </div>
-          <p id="notes-status" class="status" role="status" aria-live="polite"></p>
+          <p id="notes-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         </details>
         <details class="card" open>
           <summary>Export</summary>
@@ -149,25 +159,7 @@
             <button id="export-json-button" type="button">Export JSON</button>
             <button id="export-csv-button" type="button" class="secondary-button">Export CSV</button>
           </div>
-          <p id="export-status" class="status" role="status" aria-live="polite"></p>
-        </details>
-        <details class="card">
-          <summary>Kali HQ connection</summary>
-          <label class="field-label" for="hq-url">HQ HTTPS origin</label>
-          <input id="hq-url" type="url" autocomplete="url" placeholder="https://kali.example.ts.net">
-          <label class="field-label" for="hq-target">Existing target name</label>
-          <input id="hq-target" type="text" maxlength="120" autocomplete="off" placeholder="target-folder-name">
-          <label class="field-label" for="hq-token">Page Inspector token</label>
-          <input id="hq-token" type="password" autocomplete="new-password" placeholder="hqext_…">
-          <button id="hq-save-button" type="button" class="secondary-button">Save connection</button>
-          <p id="hq-status" class="status" role="status" aria-live="polite"></p>
-          <div class="button-row">
-            <button id="hq-scope-button" type="button" class="secondary-button">Check scope</button>
-            <button id="hq-send-button" type="button">Send results to HQ</button>
-          </div>
-          <p id="hq-scope-status" class="status" role="status" aria-live="polite"></p>
-          <label class="check-label"><input id="auto-scope-badge" type="checkbox"> Auto scope badge (sends visited hostnames to your HQ)</label>
-          <p class="muted small">Trust the HQ TLS certificate in this browser first. Never disable certificate checks.</p>
+          <p id="export-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         </details>
       </section>
     </main>

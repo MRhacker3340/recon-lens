@@ -13,6 +13,7 @@ import {
   extractJsEndpoints,
   extractParameterNames,
   formatEndpoints,
+  findMessageListenerCandidates,
   findSecretIndicators,
   findSourceMapReference,
   analyzeClientSideHints,
@@ -21,9 +22,9 @@ import {
   pageRequestUrl,
   rankReflection,
   sanitizeUrl,
+  sanitizeExportData,
   sensitiveParameter,
 } from "./analyze.js";
-import { hqRequest } from "./hq.js";
 
 const api = globalThis.browser || globalThis.chrome;
 const MAX_SCRIPTS = 25;
@@ -40,6 +41,7 @@ const collected = {
   endpoints: null,
   sourceMaps: null,
   clientHints: null,
+  clientCandidates: null,
   annotations: null,
   note: null,
 };
@@ -48,7 +50,6 @@ let cachedTabError = null;
 let scanning = false;
 const pinnedTabId = Number(new URLSearchParams(location.search).get("tab")) || null;
 let pendingScriptReview = null;
-let hqConnection = null;
 
 function isWebUrl(value) {
   return /^https?:\/\//i.test(value || "");
@@ -592,6 +593,8 @@ async function listScripts() {
   collected.endpoints = null;
   collected.sourceMaps = null;
   collected.clientHints = null;
+  collected.clientCandidates = null;
+  collected.jwtFlags = null;
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
   const { tab, data } = await extractFromActiveTab(collectPageScripts);
@@ -655,6 +658,7 @@ async function scanListedScripts() {
   const operations = new Set();
   const sourceMaps = [];
   const clientHints = [];
+  const clientCandidates = [];
   let truncatedFiles = 0;
   let endpointListTruncated = false;
 
@@ -705,6 +709,9 @@ async function scanListedScripts() {
     }
     const hints = analyzeClientSideHints(source);
     if (hints.length) clientHints.push({ source: sourceLabel, hints });
+    for (const candidate of findMessageListenerCandidates(source)) {
+      clientCandidates.push({ ...candidate, source: sourceLabel });
+    }
   };
 
   for (const [index, source] of pending.data.inlineScripts.entries()) {
@@ -740,6 +747,7 @@ async function scanListedScripts() {
   collected.sourceMaps = sourceMaps;
   collected.jwtFlags = jwtFlags;
   collected.clientHints = clientHints;
+  collected.clientCandidates = clientCandidates;
   addGroup(results, `INDICATORS · ${findings.filter((item) => !item.startsWith("Skipped")).length}`, secretRows);
   if (!findings.length) addGroup(results, "RESULT", ["No configured indicators found in the inspected scripts."]);
   const capNote = pending.data.scriptsTruncated || pending.omittedAssets
@@ -786,6 +794,12 @@ async function scanListedScripts() {
     results,
     "CLIENT-SIDE REVIEW HINTS · COUNTS ONLY",
     clientHints.flatMap((item) => item.hints.map((hint) => `${item.source} · ${hint.type}: ${hint.count}`)),
+  );
+  addGroup(
+    results,
+    `MESSAGE LISTENER CANDIDATES · ${clientCandidates.length} · STATIC HEURISTIC`,
+    clientCandidates.map((candidate) =>
+      `${candidate.source}:${candidate.line}:${candidate.column} · no .origin reference within ${candidate.contextLength} characters · review manually`),
   );
   setStatus(
     "scripts-status",
@@ -1155,121 +1169,9 @@ async function deleteNote() {
   setStatus("notes-status", "Deleted the saved note for this site.", "good");
 }
 
-function hqOrigin(value) {
-  let url;
-  try {
-    url = new URL(value.trim());
-  } catch {
-    throw new Error("Enter a valid Kali HQ HTTPS origin.");
-  }
-  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Use an HTTPS origin only, without credentials, path, query, or fragment.");
-  }
-  return url.origin;
-}
-
-function currentHQConnection() {
-  if (!hqConnection) throw new Error("Save the Kali HQ URL and token first.");
-  if (hqOrigin(byId("hq-url").value) !== hqConnection.origin) {
-    throw new Error("Save the changed Kali HQ URL before connecting.");
-  }
-  return { ...hqConnection, target: byId("hq-target").value.trim() };
-}
-
-async function saveHQConnection() {
-  const origin = hqOrigin(byId("hq-url").value);
-  const token = byId("hq-token").value.trim();
-  if (!/^hqext_[A-Za-z0-9_-]{20,}$/.test(token)) {
-    throw new Error("Enter the separate hqext_ token from Kali HQ Settings.");
-  }
-  const granted = await api.permissions.request({ origins: [originPattern(origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; nothing was saved.");
-  await api.storage.local.set({
-    pageInspectorHQUrl: origin,
-    pageInspectorHQTarget: byId("hq-target").value.trim(),
-    pageInspectorHQToken: token,
-  });
-  hqConnection = { origin, token };
-  byId("hq-token").value = "";
-  setStatus("hq-status", "Connection saved in this browser profile. The token is stored locally.", "good");
-}
-
-async function checkHQScope() {
-  const connection = currentHQConnection();
-  const host = pageRequestUrl(activeTab().url).hostname;
-  if (!host) throw new Error("The active tab has no web host to check.");
-  const granted = await api.permissions.request({ origins: [originPattern(connection.origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; no request was made.");
-  const result = await hqRequest(connection, `/api/ext/scope?host=${encodeURIComponent(host)}`);
-  const target = result.status === "conflict"
-    ? ` · in scope for ${result.in_scope_targets.join(", ")} but excluded by ${result.excluded_targets.join(", ")}`
-    : result.target ? ` · ${result.target}` : "";
-  setStatus("hq-scope-status", `${result.status} · ${result.host}${target}`, result.status === "in scope" ? "good" : "warn");
-}
-
-async function sendResultsToHQ() {
-  const connection = currentHQConnection();
-  if (!connection.target) throw new Error("Enter an existing Kali HQ target name first.");
-  const report = exportPayload();
-  delete report.results.note;
-  if (!Object.keys(report.results).length) throw new Error("There are no inspection results to send.");
-  const granted = await api.permissions.request({ origins: [originPattern(connection.origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; no upload was made.");
-  const result = await hqRequest(connection, "/api/ext/ingest", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target: connection.target, report }),
-  });
-  setStatus("hq-status", `Uploaded to ${result.target} · ${result.file}${result.warning ? ` · WARNING: ${result.warning}` : ""}`,
-    result.warning ? "warn" : "good");
-}
-
-try {
-  const saved = await api.storage.local.get([
-    "pageInspectorHQUrl",
-    "pageInspectorHQTarget",
-    "pageInspectorHQToken",
-    "autoScopeBadge",
-  ]);
-  byId("auto-scope-badge").checked = Boolean(saved.autoScopeBadge);
-  if (saved.pageInspectorHQUrl) byId("hq-url").value = saved.pageInspectorHQUrl;
-  if (saved.pageInspectorHQTarget) byId("hq-target").value = saved.pageInspectorHQTarget;
-  if (saved.pageInspectorHQUrl && saved.pageInspectorHQToken) {
-    hqConnection = {
-      origin: hqOrigin(saved.pageInspectorHQUrl),
-      token: saved.pageInspectorHQToken,
-    };
-    setStatus("hq-status", "Saved connection loaded from this browser profile.", "good");
-  }
-} catch (error) {
-  setStatus("hq-status", error?.message || "Could not load the saved Kali HQ connection.", "warn");
-}
-
-byId("auto-scope-badge").addEventListener("change", async (event) => {
-  const checkbox = event.currentTarget;
-  try {
-    if (checkbox.checked) {
-      const granted = await api.permissions.request({ permissions: ["tabs"] });
-      if (!granted) {
-        checkbox.checked = false;
-        throw new Error("The tabs permission was not granted; automatic scope lookup remains off.");
-      }
-      await api.storage.local.set({ autoScopeBadge: true });
-      setStatus("hq-status", "Automatic scope badge enabled. Visited hostnames are sent to your Kali HQ.", "good");
-    } else {
-      await api.storage.local.set({ autoScopeBadge: false });
-      await api.permissions.remove({ permissions: ["tabs"] });
-      setStatus("hq-status", "Automatic scope badge disabled.", "good");
-    }
-  } catch (error) {
-    checkbox.checked = false;
-    setStatus("hq-status", error?.message || "Could not update the automatic scope badge.", "warn");
-  }
-});
-
 function exportPayload() {
   const results = {};
-  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
+  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
     if (collected[section] !== null) results[section] = collected[section];
   }
   if (byId("include-notes").checked && collected.note) results.note = collected.note;
@@ -1277,17 +1179,28 @@ function exportPayload() {
   if (!Object.keys(results).length) {
     throw new Error("Run an inspection action before exporting.");
   }
-  return {
-    schema: "kali-hq-page-inspector/v1",
+  return sanitizeExportData({
+    schema: "recon-lens/export/v1",
     exportedAt: new Date().toISOString(),
     pageUrl: collected.pageUrl,
     results,
-  };
+  });
 }
 
 function csvEscape(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return `"${String(text ?? "").replaceAll('"', '""')}"`;
+}
+
+function downloadBlob(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
 }
 
 function downloadExport(format) {
@@ -1302,16 +1215,21 @@ function downloadExport(format) {
   const blob = new Blob([format === "csv" ? `\uFEFF${body}` : body], {
     type: format === "json" ? "application/json" : "text/csv;charset=utf-8",
   });
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = `kali-hq-page-inspector-${new Date().toISOString().slice(0, 10)}.${format}`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+  downloadBlob(blob, `recon-lens-${new Date().toISOString().slice(0, 10)}.${format}`);
   const note = byId("include-notes").checked && payload.results.note ? " The saved note was included." : "";
   setStatus("export-status", `Prepared sanitized ${format.toUpperCase()} export.${note}`, "good");
+}
+
+function downloadFindingsExport() {
+  const payload = sanitizeExportData({
+    schema: "recon-lens/findings/v1",
+    exportedAt: new Date().toISOString(),
+    pageUrl: collected.pageUrl,
+    findings: buildFindings(collected),
+  });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  downloadBlob(blob, `recon-lens-findings-${new Date().toISOString().slice(0, 10)}.json`);
+  setStatus("findings-export-status", `Prepared sanitized findings JSON with ${payload.findings.length} candidate(s).`, "good");
 }
 
 async function bindAction(buttonId, statusId, action) {
@@ -1347,10 +1265,7 @@ await bindAction("save-note-button", "notes-status", saveNote);
 await bindAction("delete-note-button", "notes-status", deleteNote);
 await bindAction("export-json-button", "export-status", () => downloadExport("json"));
 await bindAction("export-csv-button", "export-status", () => downloadExport("csv"));
-await bindAction("hq-save-button", "hq-status", saveHQConnection);
-await bindAction("hq-scope-button", "hq-scope-status", checkHQScope);
-await bindAction("hq-send-button", "hq-status", sendResultsToHQ);
-
+await bindAction("export-findings-button", "findings-export-status", downloadFindingsExport);
 // ---------------------------------------------------------------- findings, scan, tabs, tracking
 function renderFindings() {
   const container = byId("findings");
@@ -1417,7 +1332,6 @@ async function runScan() {
   const steps = [
     ["Inventory", runInventory], ["Headers", runHeaderCheck], ["Cookies", runCookieCheck],
     ["Technology", runTechnologyCheck], ["Comments", runAnnotationReview], ["Reflections", runReflectionCheck],
-    ["Scripts", listScripts], ["Script scan", scanListedScripts],
   ];
   const failed = [];
   try {
@@ -1430,29 +1344,41 @@ async function runScan() {
       }
       renderFindings();
     }
-    if (collected.sourceMaps?.length) {
-      setStatus("scan-status", "Scanning · Source maps…");
-      try {
-        await checkSourceMaps();
-      } catch (error) {
-        failed.push(`Source maps: ${error?.message || "failed"}`);
-      }
-    }
   } finally {
     scanning = false;
     renderFindings();
   }
   const total = buildFindings(collected).length;
-  setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
+  setStatus("scan-status", `Scan finished · ${total} finding(s). JavaScript review is separate.${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
     failed.length ? "warn" : "good");
 }
 
-for (const tabButton of document.querySelectorAll(".tabs button[data-tab]")) {
-  tabButton.addEventListener("click", () => {
-    for (const other of document.querySelectorAll(".tabs button[data-tab]")) {
-      other.setAttribute("aria-selected", String(other === tabButton));
-    }
-    for (const panel of document.querySelectorAll(".tab-panel")) panel.hidden = panel.dataset.panel !== tabButton.dataset.tab;
+const tabButtons = [...document.querySelectorAll(".tabs button[data-tab]")];
+function activateTab(tabButton) {
+  for (const other of tabButtons) {
+    const selected = other === tabButton;
+    other.setAttribute("aria-selected", String(selected));
+    other.setAttribute("tabindex", selected ? "0" : "-1");
+  }
+  for (const panel of document.querySelectorAll(".tab-panel")) {
+    panel.hidden = panel.dataset.panel !== tabButton.dataset.tab;
+  }
+}
+
+for (const tabButton of tabButtons) {
+  tabButton.addEventListener("click", () => activateTab(tabButton));
+  tabButton.addEventListener("keydown", (event) => {
+    const selectedIndex = tabButtons.indexOf(tabButton);
+    let nextIndex;
+    if (event.key === "ArrowRight") nextIndex = (selectedIndex + 1) % tabButtons.length;
+    else if (event.key === "ArrowLeft") nextIndex = (selectedIndex - 1 + tabButtons.length) % tabButtons.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabButtons.length - 1;
+    else return;
+    event.preventDefault();
+    const next = tabButtons[nextIndex];
+    activateTab(next);
+    next.focus();
   });
 }
 

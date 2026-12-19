@@ -220,7 +220,7 @@ byId("copy-nuclei-button").addEventListener("click", (event) => {
 });
 byId("export-json-button").addEventListener("click", () => {
   const payload = {
-    schema: "kali-hq-page-inspector/v1",
+    schema: "recon-lens/export/v1",
     exportedAt: new Date().toISOString(),
     pageUrl: pageOrigin ? `${pageOrigin}/` : "",
     results: { devtoolsCapture: { groups: exportGroups(), capped } },
@@ -229,7 +229,7 @@ byId("export-json-button").addEventListener("click", () => {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = `kali-hq-devtools-capture-${new Date().toISOString().slice(0, 10)}.json`;
+  link.download = `recon-lens-devtools-capture-${new Date().toISOString().slice(0, 10)}.json`;
   document.body.append(link);
   link.click();
   link.remove();

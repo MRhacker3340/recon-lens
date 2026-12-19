@@ -56,7 +56,7 @@ E2E_EXPECT = [
     ("scan", "findings", r"HIGH.*Credential-like value in HTML comment"),
     ("scan", "findings", r"MEDIUM.*AWS access key ID pattern"),
     ("scan", "findings", r'MEDIUM.*Parameter "q" reflected in (?:script|attr:onmouseover)'),
-    ("scan", "findings", r"MEDIUM.*postMessage listener with no origin check"),
+    ("scan", "findings", r"LOW.*Message listener without a nearby origin-check reference \(candidate\)"),
     ("scan", "findings", r"MEDIUM.*sessionid: Session-like cookie lacks HttpOnly"),
     ("scan", "findings", r"INFO.*lang: SameSite is missing or unspecified"),
     ("scan", "findings", r"LOW.*Source map exposed"),

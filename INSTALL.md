@@ -44,17 +44,11 @@ If you see "Manifest file is missing", you selected the wrong folder. Select `ch
    - **Info** items (missing headers, versions) are usually out of scope on their own.
 4. The other tabs:
    - **Recon:** web archive, comments, technology.
-   - **JS:** secrets with **Reveal**, endpoints with curl/ffuf/nuclei copy buttons, `.map` check.
+   - **JS:** list scripts, review their origins, then choose **Grant + scan** to inspect; `.map` checks are a separate action.
    - **Headers:** header audit, cookies.
    - **Tests:** reflections, CORS.
-   - **HQ:** notes and export.
+   - **Notes & Export:** local notes, full JSON/CSV export, and findings-only JSON export.
 5. Network capture: open DevTools (F12), go to the **Recon Lens** tab, click **Record**, then reload the page.
-
-## Connect to Kali HQ (optional)
-
-1. In Kali HQ go to **Settings → Page Inspector extension**, create a token, and copy it. It's shown only once.
-2. In the panel's **HQ** tab, enter the HQ address, a target name and the token, then click **Save connection**.
-3. Use the HQ address the laptop can reach: the Tailscale HTTPS name, or the LAN address on port 8443. With the LAN address, first open it in the browser and trust its self-signed certificate.
 
 ## Updating
 
@@ -71,6 +65,6 @@ Then open http://127.0.0.1:8098/. Every page lists what the extension should fin
 
 ## Privacy / safety
 
-- Nothing runs until you click, except the optional **Auto scope badge** in the HQ tab. When that is on, it sends visited hostnames to your own Kali HQ.
+- Inspection and network requests start only after you choose an action.
 - Requests from the extension never carry your cookies.
-- Revealed secrets are shown on screen only. They are never saved, exported or uploaded.
+- Revealed secrets are shown on screen only. They are never saved or exported.
