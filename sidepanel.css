@@ -13,9 +13,6 @@ button, input, select, textarea { font: inherit; }
 .target { flex: 1; min-width: 0; }
 .eyebrow { margin: 0; font-size: 10px; letter-spacing: .08em; color: var(--muted); }
 .target-host { margin: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pill { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--info); }
-.pill.in { background: var(--ok); } .pill.out { background: var(--high); } .pill.conflict { background: var(--medium); }
-
 .access-banner[hidden] { display: none; }
 .access-banner { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 8px 12px; background: #2a1f04; color: #fcd34d; border-bottom: 1px solid #4a3a0a; font-size: 12px; }
 

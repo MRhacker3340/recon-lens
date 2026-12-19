@@ -23,7 +23,6 @@ import {
   sanitizeUrl,
   sensitiveParameter,
 } from "./analyze.js";
-import { hqRequest } from "./hq.js";
 
 const api = globalThis.browser || globalThis.chrome;
 const MAX_SCRIPTS = 25;
@@ -48,7 +47,6 @@ let cachedTabError = null;
 let scanning = false;
 const pinnedTabId = Number(new URLSearchParams(location.search).get("tab")) || null;
 let pendingScriptReview = null;
-let hqConnection = null;
 
 function isWebUrl(value) {
   return /^https?:\/\//i.test(value || "");
@@ -1155,118 +1153,6 @@ async function deleteNote() {
   setStatus("notes-status", "Deleted the saved note for this site.", "good");
 }
 
-function hqOrigin(value) {
-  let url;
-  try {
-    url = new URL(value.trim());
-  } catch {
-    throw new Error("Enter a valid Kali HQ HTTPS origin.");
-  }
-  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Use an HTTPS origin only, without credentials, path, query, or fragment.");
-  }
-  return url.origin;
-}
-
-function currentHQConnection() {
-  if (!hqConnection) throw new Error("Save the Kali HQ URL and token first.");
-  if (hqOrigin(byId("hq-url").value) !== hqConnection.origin) {
-    throw new Error("Save the changed Kali HQ URL before connecting.");
-  }
-  return { ...hqConnection, target: byId("hq-target").value.trim() };
-}
-
-async function saveHQConnection() {
-  const origin = hqOrigin(byId("hq-url").value);
-  const token = byId("hq-token").value.trim();
-  if (!/^hqext_[A-Za-z0-9_-]{20,}$/.test(token)) {
-    throw new Error("Enter the separate hqext_ token from Kali HQ Settings.");
-  }
-  const granted = await api.permissions.request({ origins: [originPattern(origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; nothing was saved.");
-  await api.storage.local.set({
-    pageInspectorHQUrl: origin,
-    pageInspectorHQTarget: byId("hq-target").value.trim(),
-    pageInspectorHQToken: token,
-  });
-  hqConnection = { origin, token };
-  byId("hq-token").value = "";
-  setStatus("hq-status", "Connection saved in this browser profile. The token is stored locally.", "good");
-}
-
-async function checkHQScope() {
-  const connection = currentHQConnection();
-  const host = pageRequestUrl(activeTab().url).hostname;
-  if (!host) throw new Error("The active tab has no web host to check.");
-  const granted = await api.permissions.request({ origins: [originPattern(connection.origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; no request was made.");
-  const result = await hqRequest(connection, `/api/ext/scope?host=${encodeURIComponent(host)}`);
-  const target = result.status === "conflict"
-    ? ` · in scope for ${result.in_scope_targets.join(", ")} but excluded by ${result.excluded_targets.join(", ")}`
-    : result.target ? ` · ${result.target}` : "";
-  setStatus("hq-scope-status", `${result.status} · ${result.host}${target}`, result.status === "in scope" ? "good" : "warn");
-}
-
-async function sendResultsToHQ() {
-  const connection = currentHQConnection();
-  if (!connection.target) throw new Error("Enter an existing Kali HQ target name first.");
-  const report = exportPayload();
-  delete report.results.note;
-  if (!Object.keys(report.results).length) throw new Error("There are no inspection results to send.");
-  const granted = await api.permissions.request({ origins: [originPattern(connection.origin)] });
-  if (!granted) throw new Error("Kali HQ host permission was not granted; no upload was made.");
-  const result = await hqRequest(connection, "/api/ext/ingest", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ target: connection.target, report }),
-  });
-  setStatus("hq-status", `Uploaded to ${result.target} · ${result.file}${result.warning ? ` · WARNING: ${result.warning}` : ""}`,
-    result.warning ? "warn" : "good");
-}
-
-try {
-  const saved = await api.storage.local.get([
-    "pageInspectorHQUrl",
-    "pageInspectorHQTarget",
-    "pageInspectorHQToken",
-    "autoScopeBadge",
-  ]);
-  byId("auto-scope-badge").checked = Boolean(saved.autoScopeBadge);
-  if (saved.pageInspectorHQUrl) byId("hq-url").value = saved.pageInspectorHQUrl;
-  if (saved.pageInspectorHQTarget) byId("hq-target").value = saved.pageInspectorHQTarget;
-  if (saved.pageInspectorHQUrl && saved.pageInspectorHQToken) {
-    hqConnection = {
-      origin: hqOrigin(saved.pageInspectorHQUrl),
-      token: saved.pageInspectorHQToken,
-    };
-    setStatus("hq-status", "Saved connection loaded from this browser profile.", "good");
-  }
-} catch (error) {
-  setStatus("hq-status", error?.message || "Could not load the saved Kali HQ connection.", "warn");
-}
-
-byId("auto-scope-badge").addEventListener("change", async (event) => {
-  const checkbox = event.currentTarget;
-  try {
-    if (checkbox.checked) {
-      const granted = await api.permissions.request({ permissions: ["tabs"] });
-      if (!granted) {
-        checkbox.checked = false;
-        throw new Error("The tabs permission was not granted; automatic scope lookup remains off.");
-      }
-      await api.storage.local.set({ autoScopeBadge: true });
-      setStatus("hq-status", "Automatic scope badge enabled. Visited hostnames are sent to your Kali HQ.", "good");
-    } else {
-      await api.storage.local.set({ autoScopeBadge: false });
-      await api.permissions.remove({ permissions: ["tabs"] });
-      setStatus("hq-status", "Automatic scope badge disabled.", "good");
-    }
-  } catch (error) {
-    checkbox.checked = false;
-    setStatus("hq-status", error?.message || "Could not update the automatic scope badge.", "warn");
-  }
-});
-
 function exportPayload() {
   const results = {};
   for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
@@ -1278,7 +1164,7 @@ function exportPayload() {
     throw new Error("Run an inspection action before exporting.");
   }
   return {
-    schema: "kali-hq-page-inspector/v1",
+    schema: "recon-lens/export/v1",
     exportedAt: new Date().toISOString(),
     pageUrl: collected.pageUrl,
     results,
@@ -1305,7 +1191,7 @@ function downloadExport(format) {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = objectUrl;
-  link.download = `kali-hq-page-inspector-${new Date().toISOString().slice(0, 10)}.${format}`;
+  link.download = `recon-lens-${new Date().toISOString().slice(0, 10)}.${format}`;
   document.body.append(link);
   link.click();
   link.remove();
@@ -1347,10 +1233,6 @@ await bindAction("save-note-button", "notes-status", saveNote);
 await bindAction("delete-note-button", "notes-status", deleteNote);
 await bindAction("export-json-button", "export-status", () => downloadExport("json"));
 await bindAction("export-csv-button", "export-status", () => downloadExport("csv"));
-await bindAction("hq-save-button", "hq-status", saveHQConnection);
-await bindAction("hq-scope-button", "hq-scope-status", checkHQScope);
-await bindAction("hq-send-button", "hq-status", sendResultsToHQ);
-
 // ---------------------------------------------------------------- findings, scan, tabs, tracking
 function renderFindings() {
   const container = byId("findings");

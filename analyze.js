@@ -219,7 +219,7 @@ export function findSecretIndicators(source) {
         line: before.split("\n").length,
         column: start - lastLineBreak,
       };
-      // Non-enumerable: spread, JSON exports and HQ uploads skip it; only the popup's Reveal button reads it.
+      // Non-enumerable: spread and JSON exports skip it; only the Reveal button reads it.
       Object.defineProperty(entry, "raw", { value, enumerable: false });
       matches.push(entry);
     }
@@ -457,18 +457,6 @@ export function extractPostDataNames(text, contentType = "") {
     }
   }
   return [...names].sort((a, b) => a.localeCompare(b));
-}
-
-export function badgeFor(status) {
-  const normalized = String(status || "").trim().toLowerCase();
-  if (["in scope", "in_scope", "in-scope"].includes(normalized)) {
-    return { text: "IN", color: "#10b981" };
-  }
-  if (["out of scope", "out_of_scope", "out-of-scope"].includes(normalized)) {
-    return { text: "OUT", color: "#ef4444" };
-  }
-  if (normalized === "conflict") return { text: "!?", color: "#f59e0b" };
-  return { text: "?", color: "#71717a" };
 }
 
 export function findSourceMapReference(source, scriptUrl, headerValue = "") {

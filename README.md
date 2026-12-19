@@ -32,12 +32,12 @@ It is a **triage tool**, not a scanner. It only looks at the page you are on, it
 
 | Tab | What you get |
 |---|---|
-| **Overview** | One **Scan page** button that runs everything below, then a single findings list sorted **High → Medium → Low → Info**, with **Copy findings** for your notes. |
+| **Overview** | **Scan page** runs the passive page checks, then shows findings sorted **High → Medium → Low → Info**, with **Copy findings** and a dedicated sanitized **Export findings JSON** action. |
 | **Recon** | Page inventory (links, hosts, parameter names, forms, hidden inputs, S3 URLs already on the page), technology clues, HTML comments, and a **Wayback archive** lookup for the whole host. |
-| **JS** | Fetches the page's scripts and finds **secrets** (masked), **API endpoints**, GraphQL operations, dangerous sinks and **source maps**. Endpoints come with copy-as **curl / ffuf / nuclei** buttons. JWTs can be decoded offline. |
+| **JS** | Lists the current page's scripts first. After reviewing the listed origins, choose **Grant + scan** to inspect selected scripts for heuristic **secret** patterns (masked), **API-like endpoints**, GraphQL operations and client-side review hints. Source-map URLs are checked only after you choose that action. |
 | **Headers** | A graded **security-header audit** (CSP, HSTS, framing, nosniff, Referrer-Policy, COOP/CORP, version disclosure…) and **cookie flags** (Secure / HttpOnly / SameSite). Cookie values are never read. |
 | **Tests** | **Parameter reflections** (where your URL values land in the page: text, attribute, URL, script) and a **CORS probe** (does the server trust any origin, with credentials?). |
-| **HQ** | Per-site notes, JSON/CSV export, and an optional connection to a Kali HQ server (see below). |
+| **Notes & Export** | Per-site notes saved locally, full sanitized JSON/CSV export, and a dedicated findings-only JSON export. |
 | **DevTools → Recon Lens** | Press **Record** and reload: captures the app's real API calls as endpoint templates (`/users/{id}`), flags likely **IDOR** candidates, and exports endpoint lists. |
 
 ### How findings are graded
@@ -105,7 +105,7 @@ Replace the folder with the new version (or `git pull && ./build.sh`), then clic
    - **Tests:** add a URL parameter with a unique value (for example `?q=rlens123`) and reload to see where it is reflected. Pick an API URL and run the **CORS** probe; **Copy curl** gives the command to confirm it manually.
    - **Headers:** the full response headers with a grade for each security header, plus the cookie flag table.
 6. **Capture the app's real traffic:** open DevTools (F12) → **Recon Lens** tab → **Record**, then use the app normally. You get a deduplicated list of endpoints with parameter names, and paths with IDs flagged as IDOR candidates. Copy the list or export it as JSON.
-7. **Keep notes** in the **HQ** tab (saved per site in your browser), and export results as JSON or CSV.
+7. **Keep notes** in **Notes & Export** (saved per site in your browser), and export results or findings as JSON.
 
 ### Practice on the included test lab
 
@@ -135,27 +135,14 @@ Recon Lens asks for as little as possible up front and requests the rest only wh
 
 What it will **not** do:
 
-- **No background activity:** nothing runs until you press a button. The only exception is the opt-in auto scope badge (see Kali HQ below), which is off by default.
+- **No background network activity:** inspection and network requests start only after you choose an action. The background service worker only opens the panel.
 - **No cookies sent:** every request it makes carries no cookies and no referrer. Headers and CORS results are what an unauthenticated visitor sees.
 - **No cookie values:** they are never read, shown, copied or exported.
-- **Revealed secrets stay on screen:** the full value of a secret is shown only when you click Reveal. It is kept out of exports, uploads and storage (covered by tests).
+- **Revealed secrets stay on screen:** the full value of a secret is shown only when you click Reveal. It is kept out of exports and storage (covered by tests).
 - **No email or phone harvesting:** it doesn't collect them, guess paths or brute-force anything, and it doesn't probe S3 buckets. S3 URLs are only listed if they already appear on the page.
 - **No telemetry:** it doesn't send analytics anywhere.
 
-Requests it does send, and only after a click: one GET of the page for headers; GETs of the page's own scripts (max 25, 1 MB each, no query strings); one GET per referenced `.map` file if you ask for that check; one CORS `OPTIONS` + `GET`; one Wayback Machine query.
-
----
-
-## Optional: Kali HQ integration
-
-The **HQ** tab can connect to *Kali HQ*, the author's self-hosted recon dashboard. It isn't part of this repository, and **you don't need it**: everything above works without it, so you can ignore the Kali HQ card.
-
-If you run a compatible server, you enter its HTTPS address, a target name and a dedicated extension token. You can then:
-
-- check whether the current host is in a target's scope, and
-- upload sanitized scan results to that target.
-
-Both run only when you click. The opt-in **auto scope badge** sends only the hostname of each tab to *your own* server and shows IN / OUT on the toolbar icon. The token can only reach the scope and import endpoints, and it is never sent over plain HTTP.
+Network requests start only after you choose an action: one GET of the page for headers; up to 25 script GETs (only after listing scripts and choosing **Grant + scan**, 1 MB each, no query strings); one GET per referenced `.map` file if you ask for that check; one CORS `OPTIONS` + `GET`; one Wayback Machine query.
 
 ---
 
@@ -165,8 +152,7 @@ Both run only when you click. The opt-in **auto scope badge** sends only the hos
 analyze.js        page/script analysis (secrets, endpoints, headers, reflections, …), pure functions
 sidepanel.*       the side-panel UI
 panel.*           DevTools capture tab (devtools.html/js register it)
-background.js     service worker: opens the panel, optional scope badge
-hq.js             Kali HQ client
+background.js     service worker: opens the panel
 manifest.*.json   per-browser manifests, copied to dist/*/manifest.json by build.sh
 icons/            icons + make_icons.py (redraws them, needs Pillow)
 tests/            unit tests (node:test, no dependencies)

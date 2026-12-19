@@ -25,7 +25,7 @@
       <button role="tab" data-tab="js">JS</button>
       <button role="tab" data-tab="headers">Headers</button>
       <button role="tab" data-tab="tests">Tests</button>
-      <button role="tab" data-tab="hq">HQ</button>
+      <button role="tab" data-tab="notes">Notes &amp; Export</button>
     </nav>
 
     <main>
@@ -123,8 +123,8 @@
         <p class="muted small pad">Network capture lives in DevTools → <b>Recon Lens</b> tab (Record, then reload).</p>
       </section>
 
-      <!-- NOTES & HQ -->
-      <section class="tab-panel" data-panel="hq" hidden>
+      <!-- NOTES & EXPORT -->
+      <section class="tab-panel" data-panel="notes" hidden>
         <details class="card" open>
           <summary>Notes for this site</summary>
           <label class="field-label" for="note-text">Note</label>
@@ -150,24 +150,6 @@
             <button id="export-csv-button" type="button" class="secondary-button">Export CSV</button>
           </div>
           <p id="export-status" class="status" role="status" aria-live="polite"></p>
-        </details>
-        <details class="card">
-          <summary>Kali HQ connection</summary>
-          <label class="field-label" for="hq-url">HQ HTTPS origin</label>
-          <input id="hq-url" type="url" autocomplete="url" placeholder="https://kali.example.ts.net">
-          <label class="field-label" for="hq-target">Existing target name</label>
-          <input id="hq-target" type="text" maxlength="120" autocomplete="off" placeholder="target-folder-name">
-          <label class="field-label" for="hq-token">Page Inspector token</label>
-          <input id="hq-token" type="password" autocomplete="new-password" placeholder="hqext_…">
-          <button id="hq-save-button" type="button" class="secondary-button">Save connection</button>
-          <p id="hq-status" class="status" role="status" aria-live="polite"></p>
-          <div class="button-row">
-            <button id="hq-scope-button" type="button" class="secondary-button">Check scope</button>
-            <button id="hq-send-button" type="button">Send results to HQ</button>
-          </div>
-          <p id="hq-scope-status" class="status" role="status" aria-live="polite"></p>
-          <label class="check-label"><input id="auto-scope-badge" type="checkbox"> Auto scope badge (sends visited hostnames to your HQ)</label>
-          <p class="muted small">Trust the HQ TLS certificate in this browser first. Never disable certificate checks.</p>
         </details>
       </section>
     </main>

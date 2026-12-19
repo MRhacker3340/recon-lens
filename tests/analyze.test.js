@@ -9,7 +9,6 @@ import {
   archiveSearchUrl,
   archiveSnapshotUrl,
   analyzeCookieFlags,
-  badgeFor,
   classifyComment,
   classifyCors,
   detectTechnologies,
@@ -239,13 +238,6 @@ test("DevTools capture templates paths and retains only safe header/body names",
     extractPostDataNames("name=alice&csrf_token=secret", "application/x-www-form-urlencoded"),
     ["name"],
   );
-});
-
-test("scope badge maps all expected statuses", () => {
-  assert.deepEqual(badgeFor("in scope"), { text: "IN", color: "#10b981" });
-  assert.deepEqual(badgeFor("out of scope"), { text: "OUT", color: "#ef4444" });
-  assert.deepEqual(badgeFor("conflict"), { text: "!?", color: "#f59e0b" });
-  assert.deepEqual(badgeFor("unknown"), { text: "?", color: "#71717a" });
 });
 
 test("source map detection reports references without exposing source values", () => {

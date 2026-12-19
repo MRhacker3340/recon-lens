@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const LAB = "http://127.0.0.1:8098";
 const PORT = 9335;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const work = mkdtempSync(join(tmpdir(), "khq-e2e-"));
+const work = mkdtempSync(join(tmpdir(), "recon-lens-e2e-"));
 const children = [];
 const cleanup = () => {
   for (const c of children) try { c.kill("SIGTERM"); } catch { /* already gone */ }
@@ -91,6 +91,15 @@ const capture = async (step, ids) => {
 console.log("target:", await text("target-host"));
 await click("scan-button");
 console.log("scan:", await waitFor("scan-status", /Scan finished/, 90_000));
+await panel.evaluate(`document.querySelector('[data-tab="js"]').click()`);
+await click("scripts-list-button");
+console.log("scripts:", await waitFor("scripts-status", /Listed/, 20_000));
+await click("scripts-scan-button");
+console.log("script review:", await waitFor("scripts-status", /Inspected/, 60_000));
+if (await panel.evaluate("!document.getElementById('sourcemaps-button').disabled")) {
+  await click("sourcemaps-button");
+  await waitFor("scripts-status", /Checked|failed|granted/i, 30_000);
+}
 const shotArg = process.argv.indexOf("--screenshot");
 if (shotArg > 0) {
   await panel.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 1100, deviceScaleFactor: 1, mobile: false });

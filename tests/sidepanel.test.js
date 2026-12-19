@@ -27,7 +27,6 @@ let cookieRows = [{
 }];
 let fetchHandler = async () => response();
 const localStore = {};
-let lastPermissionRequest = null;
 
 function element() {
   return {
@@ -76,10 +75,9 @@ const ids = [
   "annotations-button", "annotations-status", "annotations-results",
   "note-text", "note-tags", "note-confidence", "load-note-button", "save-note-button",
   "delete-note-button", "notes-status", "include-notes", "export-json-button",
-  "export-csv-button", "export-status", "hq-url", "hq-target", "hq-token", "hq-save-button",
-  "hq-status", "hq-scope-button", "hq-send-button", "hq-scope-status",
+  "export-csv-button", "export-status",
   "reflections-button", "reflections-status", "reflections-results", "cors-url",
-  "cors-button", "cors-status", "cors-results", "auto-scope-badge",
+  "cors-button", "cors-status", "cors-results",
   "devtools-status", "devtools-results",
   "cors-button", "cors-url", "cors-results", "cors-status",
 ];
@@ -122,7 +120,6 @@ globalThis.browser = {
     },
     async request(options) {
       events.push("permissions.request");
-      lastPermissionRequest = options;
       return true;
     },
   },
@@ -319,50 +316,6 @@ test("archive permission request precedes the archive fetch", async () => {
   fetchHandler = async () => response({ json: [] });
   await click("archive-button");
   assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
-});
-
-test("HQ connection asks for that origin before storing its token", async () => {
-  elements.get("hq-url").value = "https://hq.example.test";
-  elements.get("hq-target").value = "test-target";
-  elements.get("hq-token").value = `hqext_${"a".repeat(32)}`;
-  events.length = 0;
-  await click("hq-save-button");
-  assert.deepEqual(events, ["permissions.request", "storage.local.set"]);
-  assert.deepEqual(lastPermissionRequest, { origins: ["https://hq.example.test/*"] });
-  assert.equal(localStore.pageInspectorHQUrl, "https://hq.example.test");
-  assert.equal(localStore.pageInspectorHQTarget, "test-target");
-});
-
-test("HQ scope lookup requests the HQ origin before its request", async () => {
-  events.length = 0;
-  fetchHandler = async () => response({ json: { host: "example.test", status: "in scope", target: "test-target" } });
-  await click("hq-scope-button");
-  assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
-  assert.match(elements.get("hq-scope-status").textContent, /in scope/);
-});
-
-test("HQ upload is explicit, omits local notes, and requests permission first", async () => {
-  elements.get("note-text").value = "local-only note";
-  await click("save-note-button");
-  elements.get("include-notes").checked = true;
-  fetchHandler = async () => response();
-  await click("headers-button");
-  events.length = 0;
-  fetchHandler = async (_url, options) => {
-    assert.equal(options.method, "POST");
-    assert.equal(options.credentials, "omit");
-    assert.equal(options.redirect, "error");
-    assert.equal(options.headers.Authorization, `Bearer ${localStore.pageInspectorHQToken}`);
-    const body = JSON.parse(options.body);
-    assert.equal(body.target, "test-target");
-    assert.equal(body.report.schema, "kali-hq-page-inspector/v1");
-    assert.equal(Object.hasOwn(body.report.results, "note"), false);
-    assert.equal(JSON.stringify(body.report).includes(localStore.pageInspectorHQToken), false);
-    return response({ status: 201, json: { target: "test-target", file: "imports/page-inspector/test.json" } });
-  };
-  await click("hq-send-button");
-  assert.deepEqual(events, ["permissions.request", "fetch:POST"]);
-  assert.match(elements.get("hq-status").textContent, /Uploaded to test-target/);
 });
 
 function findAll(node, predicate, found = []) {
