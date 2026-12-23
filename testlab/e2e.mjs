@@ -117,7 +117,13 @@ async function screenshot(file) {
   writeFileSync(file, Buffer.from(shot.result.data, "base64"));
   await panel.send("Emulation.clearDeviceMetricsOverride");
 }
-if (shotArg > 0) await screenshot(process.argv[shotArg + 1]);
+if (shotArg > 0) {
+  await screenshot(process.argv[shotArg + 1]);
+  await click("theme-button"); // light
+  await screenshot(process.argv[shotArg + 1].replace(".png", "-light.png"));
+  await click("theme-button"); // dark
+  await screenshot(process.argv[shotArg + 1].replace(".png", "-dark.png"));
+}
 await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "storage-results", "annotations-results", "reflections-results"]);
 
 await panel.evaluate(`(() => { const s = document.getElementById("cors-url"); const o = document.createElement("option");

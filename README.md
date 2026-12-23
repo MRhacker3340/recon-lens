@@ -32,11 +32,11 @@ It is a **triage tool**, not a scanner. It only looks at the page you are on, it
 
 | Tab | What you get |
 |---|---|
-| **Overview** | **Scan page** runs the passive page checks, then shows findings sorted **High → Medium → Low → Info**, with **Copy findings** and a dedicated sanitized **Export findings JSON** action. |
+| **Overview** | **Scan page** runs every single-page check, then shows findings sorted **High → Medium → Low → Info**, one card per issue with **Reveal**, **Copy** and **Not useful**. From the second scan on it shows **what is new** on the site. |
 | **Recon** | Page inventory (links, hosts, parameter names, forms, hidden inputs, S3 URLs already on the page), technology clues, HTML comments, and a **Wayback archive** lookup for the whole host. |
-| **JS** | Lists the current page's scripts first. After reviewing the listed origins, choose **Grant + scan** to inspect selected scripts for heuristic **secret** patterns (masked), **API-like endpoints**, GraphQL operations and client-side review hints. Source-map URLs are checked only after you choose that action. |
-| **Headers** | A graded **security-header audit** (CSP, HSTS, framing, nosniff, Referrer-Policy, COOP/CORP, version disclosure…) and **cookie flags** (Secure / HttpOnly / SameSite). Cookie values are never read. |
-| **Tests** | **Parameter reflections** (where your URL values land in the page: text, attribute, URL, script) and a **CORS probe** (does the server trust any origin, with credentials?). |
+| **JavaScript** | Up to 100 scripts (also ones the page already removed): **keys** in 17 formats (masked), **API endpoints** with their method, routes, WebSockets, GraphQL operations, internal and staging addresses, exposed source maps. |
+| **Headers** | A graded **security-header audit**, **cookie flags**, and **login tokens kept in localStorage / sessionStorage** (masked). |
+| **Tests** | **Two-account access test** (repeats account A's reads as account B and as a visitor), **DOM XSS helper** (where address values reach page code or request paths, and which message listeners skip the origin check), **login & redirect check** (missing `state`, implicit flow, weak PKCE), parameter reflections and a **CORS probe**. |
 | **Notes & Export** | Per-site notes saved locally, full sanitized JSON/CSV export, and a dedicated findings-only JSON export. |
 | **DevTools → Recon Lens** | Press **Record** and reload: captures the app's real API calls as endpoint templates (`/users/{id}`), flags likely **IDOR** candidates, and exports endpoint lists. |
 
@@ -97,12 +97,14 @@ Replace the folder with the new version (or `git pull && ./build.sh`), then clic
 
 1. **Open the page you want to test** and click the Recon Lens toolbar icon. A panel opens on the right and **stays open while you browse**.
 2. If a bar at the top says *Allow the panel to follow the tab*, click **Allow** once. This lets the panel switch to the new page when you navigate.
-3. On **Overview**, press **Scan page**. The first time, the browser asks for access to the site (and to cookie *metadata*). Allow it. The scan runs inventory → headers → cookies → technology → comments → reflections. JavaScript and source-map checks remain separate, user-initiated actions.
+3. On **Overview**, press **Scan page**. The first time, the browser asks for access to the site (and to cookie *metadata*). Allow it. The scan covers the page, headers, cookies, storage, technology, comments, reflections, scripts and source maps. If scripts come from other sites, it tells you to allow those in the JavaScript tab.
 4. **Read the findings list.** Each item says what was found, where (file, line, header or parameter) and what to check next.
 5. **Dig into a tab** for the full detail:
-   - **JS:** first list the current page's scripts and review their origins. Choose **Grant access and scan listed scripts** to inspect them. Click **Check listed source maps** separately if desired. Candidate hints are static leads, not confirmed vulnerabilities. **Reveal** shows a matched secret on screen only (never saved or exported).
+   - **JavaScript:** **List scripts** shows which sites would be contacted, **Grant + scan** allows them. **Reveal** shows a secret on screen only (never saved or exported).
    - **Recon:** press **Search archive.org** to pull the host's historical URLs from the Wayback Machine, grouped into interesting files (`.bak`, `.sql`, `.env`, `.zip`…), admin/API/debug paths, and URLs with parameters.
-   - **Tests:** add a URL parameter with a unique value (for example `?q=rlens123`) and reload to see where it is reflected. Pick an API URL and run the **CORS** probe; **Copy curl** gives the command to confirm it manually.
+   - **Tests, two accounts:** use two accounts you own. Press **Record as A** and open A's private pages, press **Switch to B**, log in as B in the same tab and open a page, then **Test as B**. It refuses to run while the session is still A's.
+   - **Tests, DOM XSS helper:** put a unique value in the address (`?q=rlens123`) and press **Reload and watch**.
+   - **Tests, reflections and CORS:** add a URL parameter with a unique value (for example `?q=rlens123`) and reload to see where it is reflected. Pick an API URL and run the **CORS** probe; **Copy curl** gives the command to confirm it manually.
    - **Headers:** the full response headers with a grade for each security header, plus the cookie flag table.
 6. **Capture the app's real traffic:** open DevTools (F12) → **Recon Lens** tab → **Record**, then use the app normally. You get a deduplicated list of endpoints with parameter names, and paths with IDs flagged as IDOR candidates. Copy the list or export it as JSON.
 7. **Keep notes** in **Notes & Export** (saved per site in your browser), and export results or findings as JSON.
@@ -126,23 +128,26 @@ Recon Lens asks for as little as possible up front and requests the rest only wh
 | Permission | When | Why |
 |---|---|---|
 | `activeTab`, `scripting` | always | Read the DOM of the page you clicked the icon on. |
-| `storage` | always | Your notes and settings, kept locally in this browser profile (not synced). |
+| `storage` | always | Your notes, history and settings, kept locally in this browser profile (not synced). |
 | `sidePanel` | always (Chromium) | Show the side panel. |
 | Site access (`http://*/*`, `https://*/*`) | **optional**, asked on first scan, per site | Fetch the page's scripts and headers, run the CORS probe. |
-| `cookies` | **optional**, asked on first scan | Read cookie **flags** only. The value is discarded immediately. |
+| `cookies` | **optional**, asked on first scan | Read cookie **flags**. The two-account test also compares a one-way digest of the session cookies in memory, to be sure you really switched accounts. |
 | `tabs` | **optional** | Let the panel follow the active tab across navigations. |
 | `web.archive.org` | **optional** | The Wayback lookup. |
 
 What it will **not** do:
 
 - **No background network activity:** inspection and network requests start only after you choose an action. The background service worker only opens the panel.
-- **No cookies sent:** every request it makes carries no cookies and no referrer. Headers and CORS results are what an unauthenticated visitor sees.
-- **No cookie values:** they are never read, shown, copied or exported.
+- **No cookies sent, with one exception:** requests carry no cookies and no referrer, so results are what a visitor sees. The exception is the two-account test, which has to send account B's own login.
+- **Two-account test limits:** GET only, about two requests a second, only to the hosts you list, never links that look like logout/delete unless you tick them. Recorded answers and tokens stay in memory and are dropped when you press Stop or close the panel.
+- **Page watchers are temporary:** the access test and DOM helper add a small script to that one site while they run, then remove it.
+- **No cookie values:** they are never shown, saved, copied or exported.
+- **History without secrets:** per site it stores finding names, masked values and API paths in this browser. **Notes & Export → Forget** deletes it.
 - **Revealed secrets stay on screen:** the full value of a secret is shown only when you click Reveal. It is kept out of exports and storage (covered by tests).
 - **No email or phone harvesting:** it doesn't collect them, guess paths or brute-force anything, and it doesn't probe S3 buckets. S3 URLs are only listed if they already appear on the page.
 - **No telemetry:** it doesn't send analytics anywhere.
 
-Network requests start only after you choose an action: one GET of the page for headers; up to 25 script GETs (only after listing scripts and choosing **Grant + scan**, 1 MB each, no query strings); one GET per referenced `.map` file if you ask for that check; one CORS `OPTIONS` + `GET`; one Wayback Machine query.
+Network requests start only after you choose an action: one GET of the page for headers; up to 100 script GETs (5 MB each, no query strings); one GET per referenced `.map` file; one CORS `OPTIONS` + `GET`; one Wayback Machine query; the two-account test's repeats as described above.
 
 ---
 
@@ -151,6 +156,10 @@ Network requests start only after you choose an action: one GET of the page for 
 ```
 analyze.js        page/script analysis (secrets, endpoints, headers, reflections, …), pure functions
 sidepanel.*       the side-panel UI
+access.js         two-account test: scope, comparison and verdicts, pure functions
+access-ui.js      two-account test and DOM helper in the panel
+hook-*.js         temporary page watchers; bridge.js passes their events to the panel
+theme.js          light / dark / system
 panel.*           DevTools capture tab (devtools.html/js register it)
 background.js     service worker: opens the panel
 manifest.*.json   per-browser manifests, copied to dist/*/manifest.json by build.sh

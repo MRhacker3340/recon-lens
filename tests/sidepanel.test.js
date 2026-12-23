@@ -74,7 +74,7 @@ function response({ status = 200, headers = [], type = "basic", body = null, jso
 
 const ids = [
   "inventory-button", "inventory-status", "inventory-results", "sourcemaps-button",
-  "access-a-button", "access-b-button", "access-run-button", "access-stop-button", "access-status", "access-results", "access-list", "access-scope", "dom-button", "dom-status", "dom-results", "login-button", "login-url", "login-status", "login-results", "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
+  "forget-button", "forget-status", "news", "access-a-button", "access-b-button", "access-run-button", "access-stop-button", "access-status", "access-results", "access-list", "access-scope", "dom-button", "dom-status", "dom-results", "login-button", "login-url", "login-status", "login-results", "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
   "export-findings-button", "findings-export-status",
   "tabs-access", "tabs-access-button", "target-host", "version",
   "headers-button", "headers-status", "headers-results",
@@ -216,7 +216,9 @@ test("side-panel markup has named tabs, live statuses, visible focus, and narrow
   assert.doesNotMatch(html, /class="status" role="status" aria-live="polite"(?! aria-atomic="true")/);
   assert.match(css, /:focus-visible/);
   assert.match(css, /@media \(max-width: 420px\)/);
-  const tokens = Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map(([, name, color]) => [name, color]));
+  // Every colour as [light, dark]
+  const tokens = Object.fromEntries([...css.matchAll(/--([\w-]+):\s*(?:light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)|(#[0-9a-f]{6}))/gi)]
+    .map(([, name, light, dark, both]) => [name, [light || both, dark || both]]));
   const luminance = (color) => {
     const channels = [1, 3, 5].map((index) => Number.parseInt(color.slice(index, index + 2), 16) / 255);
     const linear = channels.map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
@@ -227,9 +229,17 @@ test("side-panel markup has named tabs, live statuses, visible focus, and narrow
     return (values[0] + 0.05) / (values[1] + 0.05);
   };
   for (const token of ["accent", "accent-2", "high", "low", "info"]) {
-    assert.ok(contrast("#ffffff", tokens[token]) >= 4.5, `${token} text contrast`);
+    assert.ok(contrast("#ffffff", tokens[token][0]) >= 4.5, `${token} text contrast`);
   }
-  assert.ok(contrast(tokens.muted, tokens.panel) >= 4.5, "muted text contrast");
+  for (const mode of [0, 1]) {
+    for (const token of ["text", "text-2", "muted", "link", "high-text", "medium-text", "low-text", "good-text"]) {
+      for (const surface of ["panel", "bg", "panel-2"]) {
+        assert.ok(contrast(tokens[token][mode], tokens[surface][mode]) >= 4.5, `${token} on ${surface} (${mode ? "dark" : "light"})`);
+      }
+    }
+    assert.ok(contrast(tokens["danger-text"][mode], tokens["danger-bg"][mode]) >= 4.5, "danger contrast");
+    assert.ok(contrast(tokens["medium-text"][mode], tokens["warn-bg"][mode]) >= 4.5, "warning contrast");
+  }
 });
 
 async function click(id) {
@@ -636,4 +646,26 @@ test("a finding card reveals, and stays hidden once marked not useful, also in e
   await button("Put back").listeners.get("click")();
   assert.equal(cards().length, 1);
   elements.get("show-hidden").checked = false;
+});
+
+test("a second scan shows only what is new; history holds no secret and can be forgotten", async () => {
+  const canary = `${"ghp"}_zyxwvutsrqponmlkjihgfedcba9876543210`;
+  const pageWith = (source) => ({ pageUrl: "https://example.test/page", title: "t", links: [], linksTruncated: false, forms: [], scripts: [], scriptsTruncated: false,
+    inlineScripts: [source], inlineScriptsTruncated: false, entries: [], generators: [], markers: [], comments: [], metaNames: [], hits: [],
+    commentCount: 0, todoCount: 0, fixmeCount: 0, urlMentionCount: 0 });
+  const newCount = () => findAll(elements.get("findings"), (n) => n.textContent === "NEW").length;
+  const news = () => findAll(elements.get("news"), () => true).map((n) => String(n.textContent)).join("\n");
+  fetchHandler = async () => response();
+  await click("forget-button");
+  scriptResult = pageWith('fetch("/api/old")');
+  await click("scan-button");
+  assert.equal(newCount(), 0, "first scan is the starting point");
+  scriptResult = pageWith(`fetch("/api/old");fetch("/api/new?id=5");k("${canary}")`);
+  await click("scan-button");
+  assert.equal(newCount(), 1);
+  assert.match(news(), /https:\/\/example\.test\/api\/new/);
+  assert.doesNotMatch(news(), /api\/old/);
+  assert.equal(JSON.stringify(localStore).includes(canary), false);
+  await click("forget-button");
+  assert.equal(Object.keys(localStore).some((key) => key.startsWith("recon-lens-history:")), false);
 });

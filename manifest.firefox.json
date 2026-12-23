@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Recon Lens",
-  "version": "0.2.0",
-  "description": "Recon Lens: side-panel page recon for authorized web pentesting. Findings-first scan, JS secrets/endpoints, header audit, archive, CORS, DevTools capture.",
+  "version": "0.3.0",
+  "description": "Side-panel recon for authorized web pentesting: keys, API paths, two-account access test, DOM XSS helper, login, header and CORS checks.",
   "permissions": [
     "activeTab",
     "scripting",

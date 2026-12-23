@@ -13,6 +13,7 @@
         <h1 class="eyebrow">RECON LENS <span id="version"></span></h1>
         <p id="target-host" class="target-host">No page selected</p>
       </div>
+      <button id="theme-button" type="button" class="icon-button">◐</button>
     </header>
     <div id="tabs-access" class="access-banner" hidden>
       <span>Allow the panel to follow the tab you are on.</span>
@@ -38,6 +39,7 @@
         </div>
         <p id="results-page" class="muted small"></p>
         <p id="scan-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="news" class="results news"></div>
         <div id="severity-counts" class="sev-counts"></div>
         <div class="filter-row">
           <label class="check-label"><input id="hide-info" type="checkbox"> Hide Info</label>
@@ -107,7 +109,7 @@
           <div id="headers-results" class="results"></div>
         </details>
         <details class="card" open>
-          <summary>Cookie flags <span class="muted">values never read</span></summary>
+          <summary>Cookie flags <span class="muted">values never shown or saved</span></summary>
           <button id="cookies-button" type="button">Review cookies</button>
           <p id="cookies-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="cookies-results" class="results"></div>
@@ -199,8 +201,15 @@
           </div>
           <p id="export-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         </details>
+        <details class="card">
+          <summary>History for this site</summary>
+          <p class="muted small">Each scan remembers which findings and API paths it saw, so the next one can show what is new. Kept in this browser only, without secret values.</p>
+          <button id="forget-button" type="button" class="danger-button">Forget history and "not useful" marks</button>
+          <p id="forget-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+        </details>
       </section>
     </main>
+    <script type="module" src="theme.js"></script>
     <script type="module" src="sidepanel.js"></script>
   </body>
 </html>

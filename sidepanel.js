@@ -57,6 +57,7 @@ const collected = {
   logins: null,
   redirects: null,
   loginUrls: null,
+  news: null,
   annotations: null,
   note: null,
 };
@@ -171,6 +172,44 @@ async function loadHiddenFindings() {
   if (!cachedTab?.url || !isWebUrl(cachedTab.url)) return;
   const key = hiddenKey();
   hiddenFindings = new Set((await api.storage.local.get(key))[key] || []);
+}
+
+const historyKey = () => `recon-lens-history:${new URL(cachedTab.url).origin}`;
+
+// Compares a finished scan with everything seen on this site before. The first scan only sets the starting point.
+async function compareWithHistory() {
+  const key = historyKey();
+  const before = (await api.storage.local.get(key))[key];
+  const findings = buildFindings(collected).map((f) => f.id);
+  const endpoints = (collected.endpoints?.endpoints || []).filter((e) => e.kind !== "route")
+    .map((e) => `${e.method ? `${e.method} ` : ""}${e.url.replace(/[?#].*$/, "")}`);
+  const known = { findings: new Set(before?.findings), endpoints: new Set(before?.endpoints) };
+  collected.news = before ? {
+    since: before.at,
+    findings: findings.filter((id) => !known.findings.has(id)),
+    endpoints: [...new Set(endpoints)].filter((e) => !known.endpoints.has(e)),
+  } : null;
+  await api.storage.local.set({ [key]: {
+    at: new Date().toISOString(),
+    findings: [...new Set([...known.findings, ...findings])].slice(-2000),
+    endpoints: [...new Set([...known.endpoints, ...endpoints])].slice(-2000),
+  } });
+  const container = byId("news");
+  clear(container);
+  if (!collected.news) return;
+  const { since, endpoints: fresh, findings: freshIds } = collected.news;
+  addGroup(container, `NEW SINCE ${since.slice(0, 16).replace("T", " ")} UTC`, [
+    freshIds.length ? `${freshIds.length} finding(s), marked NEW below` : "No new findings",
+    fresh.length ? `${fresh.length} API path(s):` : "No new API paths", ...fresh.slice(0, 100)], fresh.join("\n"));
+}
+
+async function forgetSite() {
+  activeTab();
+  await api.storage.local.remove([historyKey(), hiddenKey()]);
+  hiddenFindings = new Set();
+  collected.news = null;
+  clear(byId("news"));
+  setStatus("forget-status", "Forgotten. The next scan starts fresh; your note is kept.", "good");
 }
 
 async function toggleHidden(finding) {
@@ -1456,6 +1495,7 @@ await bindAction("cookies-button", "cookies-status", runCookieCheck);
 await bindAction("scripts-list-button", "scripts-status", listScripts);
 await bindAction("scripts-scan-button", "scripts-status", scanListedScripts);
 await bindAction("sourcemaps-button", "scripts-status", checkSourceMaps);
+await bindAction("forget-button", "forget-status", forgetSite);
 await bindAction("login-button", "login-status", runLoginCheck);
 setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear });
 await bindAction("storage-button", "storage-status", runStorageCheck);
@@ -1511,6 +1551,12 @@ function renderFindings() {
     area.className = "finding-area";
     area.textContent = f.area;
     head.append(sev, title, area);
+    if (collected.news?.findings.includes(f.id)) {
+      const fresh = document.createElement("span");
+      fresh.className = "finding-new";
+      fresh.textContent = "NEW";
+      head.append(fresh);
+    }
     card.append(head);
     for (const [cls, text] of [["finding-evidence", f.evidence], ["finding-confirm", f.confirm]]) {
       if (!text) continue;
@@ -1595,6 +1641,8 @@ async function runScan() {
     renderFindings();
   }
   onPageChanged();
+  await compareWithHistory();
+  renderFindings();
   if (blockedScripts) failed.push(`${blockedScripts} script site(s) need your permission (JavaScript tab)`);
   const total = buildFindings(collected).filter((f) => !hiddenFindings.has(f.id)).length;
   setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
