@@ -829,6 +829,20 @@ export function classifyArchiveRows(rows) {
   };
 }
 
+// Finding ids are stored on disk (history, "not useful"), so they are fingerprints: no page text or secret can be read from them.
+export function fingerprint(text) {
+  let a = 0xdeadbeef;
+  let b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 2654435761);
+    b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+}
+
 const SEV_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
 
 // Conservative on purpose: most programs treat missing headers / versions as informational.
@@ -837,7 +851,7 @@ export function buildFindings(c) {
   const seen = new Map();
   // One card per issue: repeats of the same key only add a location. `rawKey` lets the panel find the unmasked value in memory.
   const add = (severity, area, title, evidence = "", confirm = "", { key = "", location = "", rawKey = "" } = {}) => {
-    const id = key || `${area}|${title}|${evidence}`;
+    const id = fingerprint(key || `${area}|${title}|${evidence}`);
     const current = seen.get(id);
     if (current) {
       if (location && !current.locations.includes(location)) current.locations.push(location);
@@ -873,7 +887,7 @@ export function buildFindings(c) {
     if (jwt.flags.includes("supabase-service-role")) add("high", "JavaScript", "Supabase service_role key in client code", jwt.source, "This key bypasses row-level security. Confirm with one harmless read, then report.");
   }
   for (const row of c.access || []) {
-    if (row.verdict === "open") add(row.severity, "Access", "Account B can read account A's data", `${row.url} · ${row.detail}`, "Candidate IDOR: confirm by hand that this data is private to A.");
+    if (row.verdict === "open") add(row.severity, "Access", "Account B can read account A's data", `${row.url} · ${row.detail}`, row.unproven ? "Weak: the test could not confirm that the account changed. Repeat it with a page that differs per user." : "Candidate IDOR: confirm by hand that this data is private to A.");
     else if (row.verdict === "part") add("low", "Access", "Account B gets part of account A's data", `${row.url} · ${row.detail}`, "Compare the two answers by hand.");
   }
   for (const f of c.dom?.flows || []) {

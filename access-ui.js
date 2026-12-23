@@ -1,5 +1,5 @@
 // "Tests" tab: two-account access test and DOM watcher. All captured data stays in this page's memory.
-import { classifyAccess, hasObjectId, isAuthHeader, looksRisky, parseScope, scopeAllows } from "./access.js";
+import { classifyAccess, gradeRows, hasObjectId, identifiesUser, isAuthHeader, looksRisky, parseScope, scopeAllows } from "./access.js";
 import { sanitizeUrl } from "./analyze.js";
 
 const MAX_RECORDED = 300;
@@ -57,6 +57,8 @@ export function setupTests({ api, byId, bindAction, activeTab, collected, setSta
         status: event.status,
         body: event.body,
         headers: Object.fromEntries(headers.filter(([name]) => !isAuthHeader(name))),
+        // The page's own mode: forcing cookies onto a cross-site API that answers "allow any site" makes the browser block it.
+        credentials: ["omit", "same-origin", "include"].includes(event.credentials) ? event.credentials : "same-origin",
         authNames: auth.map(([name]) => name),
         selected: known ? known.selected : !looksRisky(event.url),
       });
@@ -142,10 +144,9 @@ export function setupTests({ api, byId, bindAction, activeTab, collected, setSta
     if (!jobs.length) throw new Error("Tick at least one request.");
     // Testing A against A would call everything a bug, so make sure the account really changed.
     const digest = await sessionDigest(`${origin}/`);
-    const sharedAuth = [...test.authB].filter(([key, value]) => test.authA.get(key) === value);
-    if (sharedAuth.length) throw new Error("The page still sends account A's login token. Log in as B and open a page.");
-    if (!test.authB.size && digest && digest === test.sessionA) throw new Error("The session cookies are still account A's. Log out and log in as B.");
-    const verified = test.authB.size > 0 || Boolean(digest && test.sessionA);
+    const logins = [...test.authB].filter(([key]) => identifiesUser(key.split(" ")[1]));
+    if (logins.some(([key, value]) => test.authA.get(key) === value)) throw new Error("The page still sends account A's login token. Log in as B and open a page.");
+    if (!logins.length && digest && digest === test.sessionA) throw new Error("The session cookies are still account A's. Log out and log in as B.");
 
     const run = test;
     run.phase = "testing";
@@ -170,25 +171,28 @@ export function setupTests({ api, byId, bindAction, activeTab, collected, setSta
         }
         const asB = missing.length
           ? { status: 0, body: "", error: `B's ${missing.join(", ")} was not seen; open a page that uses it` }
-          : await send(job.url, { ...job.headers, ...login }, "include");
+          : await send(job.url, { ...job.headers, ...login }, job.credentials);
         const visitor = asB.status >= 200 && asB.status < 300 ? await send(job.url, job.headers, "omit") : null;
         rows.push({ url: sanitizeUrl(job.url), objectId: hasObjectId(job.url), statusB: asB.status, statusVisitor: visitor?.status ?? null, ...classifyAccess(job, asB, visitor, job.url) });
       }
     } finally {
       if (test === run) run.phase = "B";
     }
+    if (test !== run) return; // stopped: keep its message
+    const { proven, rows: graded } = gradeRows(rows);
     const order = ["open", "part", "error", "public", "own", "blocked"];
     const words = { open: "B CAN READ A's DATA", part: "B GETS PART OF IT", public: "public", own: "B gets different data", blocked: "blocked", error: "not tested" };
-    rows.sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict));
+    graded.sort((a, b) => order.indexOf(a.verdict) - order.indexOf(b.verdict));
     collected.pageUrl = sanitizeUrl(tab.url);
-    collected.access = rows;
+    collected.access = graded;
     const results = byId("access-results");
     clear(results);
-    addGroup(results, `RESULTS · ${rows.length}`, rows.map((row) => `${words[row.verdict]} · ${row.url} · ${row.detail}`));
+    addGroup(results, `RESULTS · ${graded.length}`, graded.map((row) => `${words[row.verdict]} · ${row.url} · ${row.detail}`));
     renderAccess();
-    const open = rows.filter((row) => row.verdict === "open").length;
-    setStatus("access-status", `Done · ${open} request(s) gave B account A's data.${verified ? "" : " I could not confirm the account changed: check that you were really B."} Confirm by hand that the data is private to A before reporting.`,
-      open || !verified ? "warn" : "good");
+    const open = graded.filter((row) => row.verdict === "open").length;
+    setStatus("access-status", `Done · ${open} request(s) gave B account A's data.${proven ? " Confirm by hand that the data is private to A before reporting."
+      : " I could not confirm that the account changed, because no request was refused or gave B different data. Also record a page that differs per user, such as the profile."}`,
+      open || !proven ? "warn" : "good");
   }
 
   async function stop() {

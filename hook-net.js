@@ -14,8 +14,9 @@
       const method = String(init?.method || request?.method || "GET").toUpperCase();
       const headers = Object.fromEntries(new Headers(init?.headers || request?.headers || {}));
       const url = new URL(request ? request.url : input, document.baseURI).href;
+      const credentials = init?.credentials || request?.credentials || "same-origin";
       if (method === "GET" && textual(response.headers.get("content-type"))) {
-        response.clone().text().then((body) => emit({ url, headers, status: response.status, body: body.slice(0, MAX_BODY) }), () => {});
+        response.clone().text().then((body) => emit({ url, headers, credentials, status: response.status, body: body.slice(0, MAX_BODY) }), () => {});
       } else {
         emit({ url, headers, method });
       }
@@ -47,7 +48,7 @@
             return;
           }
           const body = this.responseType === "json" ? JSON.stringify(this.response) : this.responseText;
-          emit({ url, headers, status: this.status, body: body.slice(0, MAX_BODY) });
+          emit({ url, headers, credentials: this.withCredentials ? "include" : "same-origin", status: this.status, body: body.slice(0, MAX_BODY) });
         } catch { /* never break the page */ }
       }, { once: true });
     }

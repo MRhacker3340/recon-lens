@@ -32,7 +32,7 @@ It is a **triage tool**, not a scanner. It only looks at the page you are on, it
 
 | Tab | What you get |
 |---|---|
-| **Overview** | **Scan page** runs every single-page check, then shows findings sorted **High → Medium → Low → Info**, one card per issue with **Reveal**, **Copy** and **Not useful**. From the second scan on it shows **what is new** on the site. |
+| **Overview** | **Scan page** runs every single-page check, then shows findings sorted **High → Medium → Low → Info**, one card per issue with **Reveal**, **Copy** and **Not useful**. From the second scan on it marks what it sees **for the first time** on the site. |
 | **Recon** | Page inventory (links, hosts, parameter names, forms, hidden inputs, S3 URLs already on the page), technology clues, HTML comments, and a **Wayback archive** lookup for the whole host. |
 | **JavaScript** | Up to 100 scripts (also ones the page already removed): **keys** in 17 formats (masked), **API endpoints** with their method, routes, WebSockets, GraphQL operations, internal and staging addresses, exposed source maps. |
 | **Headers** | A graded **security-header audit**, **cookie flags**, and **login tokens kept in localStorage / sessionStorage** (masked). |
@@ -142,7 +142,7 @@ What it will **not** do:
 - **Two-account test limits:** GET only, about two requests a second, only to the hosts you list, never links that look like logout/delete unless you tick them. Recorded answers and tokens stay in memory and are dropped when you press Stop or close the panel.
 - **Page watchers are temporary:** the access test and DOM helper add a small script to that one site while they run, then remove it.
 - **No cookie values:** they are never shown, saved, copied or exported.
-- **History without secrets:** per site it stores finding names, masked values and API paths in this browser. **Notes & Export → Forget** deletes it.
+- **History without secrets:** per site it stores fingerprints of findings and the API paths it saw, in this browser. **Notes & Export → Forget** deletes it.
 - **Revealed secrets stay on screen:** the full value of a secret is shown only when you click Reveal. It is kept out of exports and storage (covered by tests).
 - **No email or phone harvesting:** it doesn't collect them, guess paths or brute-force anything, and it doesn't probe S3 buckets. S3 URLs are only listed if they already appear on the page.
 - **No telemetry:** it doesn't send analytics anywhere.

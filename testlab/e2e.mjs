@@ -145,12 +145,19 @@ await panel.evaluate(`document.querySelector('[data-tab="tests"]').click()`);
 await labTab.send("Page.navigate", { url: `${LAB}/as/a` });
 await sleep(1200);
 await click("access-a-button");
-const recorded = await waitFor("access-status", /· 6 request/, 15_000);
+const recorded = await waitFor("access-status", /· 7 request/, 15_000);
 console.log("access:", recorded);
 await click("access-b-button");
 await sleep(300);
 await click("access-run-button");
 captured.access = { "same-account": await waitFor("access-status", /still account A|Done/, 10_000) };
+// still A, but with a new session and token: must never be reported as a real bug
+await labTab.send("Page.navigate", { url: `${LAB}/as/a2` });
+await sleep(1200);
+await click("access-run-button");
+captured.access.unproven = await waitFor("access-status", /Done/, 30_000);
+await capture("rotated", ["findings"]);
+const rotatedQuiet = !/(?:HIGH|MEDIUM)\s+Account B/.test(captured.rotated.findings);
 await labTab.send("Page.navigate", { url: `${LAB}/as/b` });
 await sleep(1200);
 if (shotArg > 0) await screenshot(process.argv[shotArg + 1].replace(".png", "-access.png"));
@@ -161,14 +168,14 @@ captured.access = { ...captured.access2, ...captured.access };
 if (shotArg > 0) await screenshot(process.argv[shotArg + 1].replace(".png", "-access2.png"));
 await click("access-stop-button");
 
-await labTab.send("Page.navigate", { url: `${LAB}/dom?name=labnamevalue&safe=labsafevalue&item=labitemvalue&term=lab term/value` });
+await labTab.send("Page.navigate", { url: `${LAB}/dom?name=labnamevalue&safe=labsafevalue&item=labitemvalue&term=lab term/value&back=/shop/labback&next=/secure?from=labnext` });
 await sleep(1200);
 await click("inventory-button");
 await waitFor("inventory-status", /extracted/, 10_000);
 await click("dom-button");
 await waitFor("dom-status", /Watched|failed|granted/, 15_000);
 await capture("dom", ["dom-results", "findings"]);
-const domQuiet = !/\?safe|\?term is put/.test(captured.dom.findings) && (captured.dom.findings.match(/Message listener without/g) || []).length === 1;
+const domQuiet = !/\?safe|\?term is put/.test(captured.dom.findings) && (captured.dom.findings.match(/Message listener without/g) || []).length === 2;
 const hooksGone = (await panel.evaluate("chrome.scripting.getRegisteredContentScripts().then((l) => l.length)")) === 0;
 const logoutNotSent = !/idor\/logout/.test(captured.access["access-results"]);
 
@@ -193,7 +200,7 @@ console.log("archive:", captured.archive["archive-status"].slice(0, 120));
 // 3. compare
 const { expect, forbidden } = await (await fetch(`${LAB}/expected.json`)).json();
 let failures = 0;
-for (const [ok, what] of [[domQuiet, "safe DOM uses are not reported"], [hooksGone, "page watchers are removed afterwards"], [logoutNotSent, "logout link was not repeated"], [keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
+for (const [ok, what] of [[rotatedQuiet, "account A with a fresh token is not reported as high or medium"], [domQuiet, "safe DOM uses are not reported"], [hooksGone, "page watchers are removed afterwards"], [logoutNotSent, "logout link was not repeated"], [keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
 }

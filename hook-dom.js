@@ -33,7 +33,10 @@
           // Unencoded, or in the path: "../" in the source could change which endpoint is called.
           flow.inPath = decode(url.pathname).includes(raw);
           flow.encoded = at < 0;
-          flow.wholeUrl = text.startsWith(raw);
+        }
+        if (type === "url") {
+          const absolute = (value) => { try { return new URL(value, document.baseURI).href; } catch { return ""; } };
+          flow.wholeUrl = text.startsWith(raw) || (absolute(raw) !== "" && absolute(raw) === absolute(text));
         }
         emit({ flow });
       }
@@ -59,6 +62,17 @@
   setter(HTMLAnchorElement.prototype, "href", "link href", "url");
   method(Element.prototype, "insertAdjacentHTML", "insertAdjacentHTML", "html", (args) => args[1]);
   method(Element.prototype, "setHTMLUnsafe", "setHTMLUnsafe");
+  const attribute = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    const lower = String(name).toLowerCase();
+    if (lower === "srcdoc") check("iframe srcdoc", value);
+    else if (["href", "src", "action", "formaction"].includes(lower)) check(`${{ A: "link", IFRAME: "iframe", SCRIPT: "script", FORM: "form" }[this.tagName] || this.tagName.toLowerCase()} ${lower}`, value, "url");
+    return attribute.apply(this, arguments);
+  };
+  // location itself cannot be wrapped; the Navigation API reports where the page is about to go. (javascript: addresses are not reported.)
+  window.navigation?.addEventListener("navigate", (event) => {
+    if (event.navigationType !== "reload" && event.navigationType !== "traverse") check("page address (location)", event.destination.url, "url");
+  });
   method(Range.prototype, "createContextualFragment", "createContextualFragment");
   method(Document.prototype, "write", "document.write", "html", (args) => [...args].join(""));
   method(Document.prototype, "writeln", "document.write", "html", (args) => [...args].join(""));
@@ -71,12 +85,22 @@
   method(Navigator.prototype, "sendBeacon", "sendBeacon", "request");
   // eval() and new Function() are left alone: wrapping them changes how the page's own code runs.
 
+  const report = (handler) => {
+    const code = Function.prototype.toString.call(typeof handler === "function" ? handler : handler.handleEvent);
+    emit({ listener: { checksOrigin: /\.origin\b|\borigin\b|\.source\b/.test(code), native: /\{\s*\[native code\]\s*\}$/.test(code), code: code.slice(0, 300), at: caller() } });
+  };
+  const onmessage = Object.getOwnPropertyDescriptor(window, "onmessage");
+  if (onmessage?.set && onmessage.configurable) {
+    Object.defineProperty(window, "onmessage", { ...onmessage, set(handler) {
+      try { if (handler) report(handler); } catch { /* never break the page */ }
+      return onmessage.set.call(window, handler);
+    } });
+  }
   const listen = EventTarget.prototype.addEventListener;
   EventTarget.prototype.addEventListener = function (type, handler) {
     try {
       if (type === "message" && (this === window || this === undefined || this === null) && handler) {
-        const code = Function.prototype.toString.call(typeof handler === "function" ? handler : handler.handleEvent);
-        emit({ listener: { checksOrigin: /\.origin\b|\borigin\b|\.source\b/.test(code), native: /\{\s*\[native code\]\s*\}$/.test(code), code: code.slice(0, 300), at: caller() } });
+        report(handler);
       }
     } catch { /* never break the page */ }
     return listen.apply(this, arguments);

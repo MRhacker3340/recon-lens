@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyAccess, hasObjectId, isAuthHeader, looksRisky, parseScope, scopeAllows, sharedData } from "../access.js";
+import { classifyAccess, gradeRows, hasObjectId, identifiesUser, isAuthHeader, looksRisky, parseScope, scopeAllows, sharedData } from "../access.js";
 import { analyzeLoginUrl, buildFindings, findLoginUrls, isRedirectParameter } from "../analyze.js";
 
 test("scope: exact hosts and *. only; look-alikes and other protocols are refused", () => {
@@ -72,4 +72,28 @@ test("DOM flows: page code is reported, encoded query use is not; the live liste
   });
   assert.deepEqual(findings.map((f) => f.area).sort(), ["DOM XSS", "Path traversal", "postMessage"]);
   assert.equal(findings.find((f) => f.area === "DOM XSS").locations.length, 2);
+});
+
+test("without proof that the account changed, nothing is graded above low", () => {
+  const open = { verdict: "open", severity: "high" };
+  assert.deepEqual([gradeRows([open, { verdict: "public" }]).proven, gradeRows([open]).rows[0].severity], [false, "low"]);
+  for (const verdict of ["own", "blocked"]) assert.deepEqual([gradeRows([open, { verdict }]).proven, gradeRows([open, { verdict }]).rows[0].severity], [true, "high"]);
+  assert.deepEqual(["authorization", "x-access-token", "x-api-key", "x-csrf-token", "apikey"].map(identifiesUser), [true, true, false, false, false]);
+});
+
+test("stored finding ids never contain page text", () => {
+  const canary = "pw-canary-in-handler";
+  const findings = buildFindings({
+    dom: { flows: [], listeners: [{ checksOrigin: false, code: `(e) => login("${canary}")`, at: "x" }] },
+    annotations: { comments: [{ text: `TODO ${canary}`, tags: ["todo"] }] },
+  });
+  assert.equal(findings.length, 2);
+  assert.equal(JSON.stringify(findings.map((f) => f.id)).includes(canary), false);
+  assert.notEqual(findings[0].id, findings[1].id);
+});
+
+test("an address value that becomes a whole link is reported, a partial one is not", () => {
+  const flow = (wholeUrl) => buildFindings({ dom: { listeners: [], flows: [{ source: "?next", sink: "page address (location)", type: "url", at: "x", wholeUrl }] } });
+  assert.equal(flow(true).length, 1);
+  assert.equal(flow(false).length, 0);
 });

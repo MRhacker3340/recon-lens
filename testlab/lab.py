@@ -81,11 +81,15 @@ E2E_EXPECT = [
     ("access", "access-results", r"B gets different data · http://127\.0\.0\.1:8098/idor/me"),
     ("access", "access-results", r"blocked · http://127\.0\.0\.1:8098/idor/safe/1001 · B got HTTP 403"),
     ("access", "findings", r"HIGH\s+Account B can read account A's data"),
+    ("access", "access-results", r"B CAN READ A's DATA · http://127\.0\.0\.1:8099/team/1001"),
     ("access", "same-account", r"still account A"),
+    ("access", "unproven", r"could not confirm"),
     ("dom", "findings", r"MEDIUM\s+\?name reaches innerHTML"),
     ("dom", "findings", r"MEDIUM\s+\?item is put into a fetch path"),
     ("dom", "findings", r"MEDIUM\s+Message listener without an origin check"),
     ("dom", "findings", r"LOW\s+Login link without state"),
+    ("dom", "findings", r"LOW\s+\?back reaches link href"),
+    ("dom", "findings", r"\?next reaches page address"),
     ("cors", "findings", r"HIGH.*Arbitrary origin reflected with credentials"),
     ("secure", "headers-results", r"Clickjacking protection · present"),
     ("redirect", "target-host", r"127\.0\.0\.1:8098/shop"),  # the tab follows the 302; the panel must follow too
@@ -169,8 +173,8 @@ class Site(BaseHTTPRequestHandler):
                 ("Security headers", "Falls back to one GET; reports the missing headers instead of an error")])))
         if path == "/two":
             return self.two_accounts()
-        if path in ("/as/a", "/as/b"):
-            return self.send(302, "", headers=[("Set-Cookie", f"lab_session={path[-1]}-session-value; Path=/; HttpOnly"), ("Location", "/two")])
+        if path in ("/as/a", "/as/a2", "/as/b"):  # a2 = still account A, but with a fresh session and token
+            return self.send(302, "", headers=[("Set-Cookie", f"lab_session={path[4:]}-session-value; Path=/; HttpOnly"), ("Location", "/two")])
         if path.startswith("/idor/"):
             return self.idor(path)
         if path == "/dom":
@@ -184,8 +188,10 @@ class Site(BaseHTTPRequestHandler):
         self.send(404, "not found", "text/plain")
 
     def two_accounts(self):
-        me = "b" if "lab_session=b" in (self.headers.get("Cookie") or "") else "a"
-        return self.send(200, page("Two accounts", f"<h1>Logged in as {me}</h1><script>const me = '{me}';" + TWO_JS + "</script>"))
+        cookie = self.headers.get("Cookie") or ""
+        me = "b" if "lab_session=b" in cookie else "a"
+        token = me + ("2" if "lab_session=a2" in cookie else "")
+        return self.send(200, page("Two accounts", f"<h1>Logged in as {me}</h1><script>const me = '{me}', token = '{token}', cdn = '{self.cdn()}';" + TWO_JS + "</script>"))
 
     def idor(self, path):
         """One endpoint per outcome; `me` comes from the cookie, or the bearer token for /idor/bearer/*."""
@@ -196,7 +202,7 @@ class Site(BaseHTTPRequestHandler):
         if path == "/idor/public":
             return self.json_reply(200, {"plan": "free", "price": 9, "currency": "EUR"})
         if path.startswith("/idor/bearer/"):
-            return self.json_reply(200, private) if bearer in ("a", "b") else self.json_reply(401, {"error": "login"})
+            return self.json_reply(200, private) if bearer[:1] in ("a", "b") else self.json_reply(401, {"error": "login"})
         if not me:
             return self.json_reply(401, {"error": "login"})
         if path == "/idor/me":
@@ -328,9 +334,18 @@ class Cdn(BaseHTTPRequestHandler):
 
     do_HEAD = None
 
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Authorization")
+        self.end_headers()
+
     def do_GET(self):
         path = urlparse(self.path).path
         js = "application/javascript"
+        if path == "/team/1001":  # cross-origin bearer API with a wildcard CORS answer; no owner check
+            known = (self.headers.get("Authorization") or "").startswith("Bearer lab-token-of-")
+            return self.send(200 if known else 401, json.dumps({"id": 1001, "owner": "a", "members": 3, "plan": "gold"} if known else {"error": "login"}), "application/json")
         if path == "/static/jquery-3.5.1.min.js":
             return self.send(200, "/*! jQuery v3.5.1 (lab stub) */ window.jQuery = window.$ = function(){ return {}; };", js)
         if path == "/_next/static/chunks/app.js":
@@ -375,14 +390,20 @@ const jira = "https://jira.lab.internal/browse";
 
 
 TWO_JS = """
-for (const p of ["/idor/public", "/idor/me", "/idor/safe/1001", "/idor/orders/1001"]) fetch(p);
+// same key for every user + a CSRF token that changes on each load: neither says who is logged in
+const extra = { "X-Api-Key": "lab-public-key-for-everyone", "X-CSRF-Token": String(Math.random()) };
+fetch(cdn + "/team/1001", { headers: { Authorization: "Bearer lab-token-of-" + token } });
+for (const p of ["/idor/public", "/idor/me", "/idor/safe/1001", "/idor/orders/1001"]) fetch(p, { headers: extra });
 if (me === "a") fetch("/idor/logout");
-const x = new XMLHttpRequest(); x.open("GET", "/idor/bearer/1001"); x.setRequestHeader("Authorization", "Bearer lab-token-of-" + me); x.send();
+const x = new XMLHttpRequest(); x.open("GET", "/idor/bearer/1001"); x.setRequestHeader("Authorization", "Bearer lab-token-of-" + token); x.send();
 """
-DOM_PAGE = """<h1>DOM page</h1><div id="out"></div><div id="safe"></div><script>
+DOM_PAGE = """<h1>DOM page</h1><div id="out"></div><div id="safe"></div><a id="link">continue</a><script>
 const q = new URLSearchParams(location.search);
 document.getElementById("out").innerHTML = "Hello " + q.get("name");
 document.getElementById("safe").textContent = q.get("safe");
+document.getElementById("link").setAttribute("href", q.get("back"));
+window.onmessage = (e) => { document.title = e.data; };
+if (q.get("next") && performance.getEntriesByType("navigation")[0].type === "reload") setTimeout(() => { location = q.get("next"); }, 1500);
 fetch("/api/items/" + q.get("item"));
 fetch("/api/search?q=" + encodeURIComponent(q.get("term")));
 window.addEventListener("message", (e) => { document.getElementById("out").innerHTML = e.data; });

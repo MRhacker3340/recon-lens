@@ -198,7 +198,7 @@ async function compareWithHistory() {
   clear(container);
   if (!collected.news) return;
   const { since, endpoints: fresh, findings: freshIds } = collected.news;
-  addGroup(container, `NEW SINCE ${since.slice(0, 16).replace("T", " ")} UTC`, [
+  addGroup(container, `FIRST SEEN ON THIS SITE · LAST SCAN ${since.slice(0, 16).replace("T", " ")} UTC`, [
     freshIds.length ? `${freshIds.length} finding(s), marked NEW below` : "No new findings",
     fresh.length ? `${fresh.length} API path(s):` : "No new API paths", ...fresh.slice(0, 100)], fresh.join("\n"));
 }

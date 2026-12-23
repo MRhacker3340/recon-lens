@@ -33,6 +33,16 @@ export function looksRisky(value) {
 
 export const isAuthHeader = (name) => /^(?:authorization|proxy-authorization|cookie|x-api-key|x-csrf-token|x-xsrf-token)$/i.test(name) || sensitiveParameter(name);
 
+// Says who is logged in. API keys are often one public key for everybody, and CSRF tokens change on every load.
+export const identifiesUser = (name) => isAuthHeader(name) && !/api[-_]?key|csrf|xsrf/i.test(name);
+
+// B being refused, or getting data of its own, is the proof that the account really changed. Without it every match
+// could simply be account A again, so nothing is graded above low.
+export function gradeRows(rows) {
+  const proven = rows.some((row) => row.verdict === "own" || row.verdict === "blocked");
+  return { proven, rows: proven ? rows : rows.map((row) => (row.severity ? { ...row, severity: "low", unproven: true } : row)) };
+}
+
 export function hasObjectId(value) {
   const url = new URL(value);
   return /\{(?:id|token)\}/.test(pathTemplate(value))
