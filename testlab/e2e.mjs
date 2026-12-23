@@ -88,18 +88,25 @@ const capture = async (step, ids) => {
   captured[step].__body = await panel.evaluate("document.body.innerText");
 };
 
+// archive.org is slow: it gets its own tab and panel, and runs while the other checks go on
+await open(`${LAB}/nohead`);
+await sleep(800);
+const archiveTab = await panel.evaluate(`chrome.tabs.query({}).then((t) => t.find((x) => x.url.endsWith("/nohead")).id)`);
+const archivePanel = await open(`chrome-extension://${extId}/sidepanel.html?tab=${archiveTab}`);
+await sleep(800);
+const archiveDone = (async () => {
+  const read = () => archivePanel.evaluate(`document.getElementById("archive-status").innerText`);
+  await archivePanel.evaluate(`document.getElementById("archive-button").click()`);
+  let t = "";
+  for (const end = Date.now() + 65_000; Date.now() < end && !/returned|No archived|busy|did not answer|Could not reach|failed/.test(t); await sleep(500)) t = await read();
+  return t;
+})();
+await fetch(`http://127.0.0.1:${PORT}/json/list`).then((r) => r.json()).then((l) => fetch(`http://127.0.0.1:${PORT}/json/activate/${l.find((t) => t.url.includes("/shop?")).id}`));
+await sleep(500);
+
 console.log("target:", await text("target-host"));
 await click("scan-button");
 console.log("scan:", await waitFor("scan-status", /Scan finished/, 90_000));
-await panel.evaluate(`document.querySelector('[data-tab="js"]').click()`);
-await click("scripts-list-button");
-console.log("scripts:", await waitFor("scripts-status", /Listed/, 20_000));
-await click("scripts-scan-button");
-console.log("script review:", await waitFor("scripts-status", /Inspected/, 60_000));
-if (await panel.evaluate("!document.getElementById('sourcemaps-button').disabled")) {
-  await click("sourcemaps-button");
-  await waitFor("scripts-status", /Checked|failed|granted/i, 30_000);
-}
 const shotArg = process.argv.indexOf("--screenshot");
 if (shotArg > 0) {
   await panel.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 1100, deviceScaleFactor: 1, mobile: false });
@@ -108,17 +115,13 @@ if (shotArg > 0) {
   writeFileSync(process.argv[shotArg + 1], Buffer.from(shot.result.data, "base64"));
   await panel.send("Emulation.clearDeviceMetricsOverride");
 }
-await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "annotations-results", "reflections-results"]);
+await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "storage-results", "annotations-results", "reflections-results"]);
 
 await panel.evaluate(`(() => { const s = document.getElementById("cors-url"); const o = document.createElement("option");
   o.value = "${LAB}/api/users/42"; o.textContent = o.value; s.append(o); s.value = o.value; })()`);
 await click("cors-button");
 console.log("cors:", await waitFor("cors-status", /cookies|failed|granted/i, 30_000));
 await capture("cors", ["findings", "cors-results"]);
-
-await click("archive-button");
-console.log("archive:", (await waitFor("archive-status", /returned|No archived|busy|did not answer|Could not reach|failed/, 75_000)).slice(0, 120));
-await capture("archive", ["archive-status", "archive-results"]);
 
 for (const [step, path] of [["secure", "/secure"], ["redirect", "/redirect"]]) {
   await labTab.send("Page.navigate", { url: `${LAB}${path}` });
@@ -128,9 +131,31 @@ for (const [step, path] of [["secure", "/secure"], ["redirect", "/redirect"]]) {
   await capture(step, ["headers-results", "target-host"]);
 }
 
+// single-page navigation keeps the results; leaving the site and coming back restores them
+await labTab.send("Page.navigate", { url: `${LAB}/shop?id=1` });
+await sleep(2500);
+await click("inventory-button");
+await waitFor("inventory-status", /extracted/, 20_000);
+await labTab.evaluate('history.pushState({}, "", "/shop/other")');
+await sleep(800);
+const keptAfterRoute = /user_id = 42/.test(await text("inventory-results")) && /Results are from/.test(await text("results-page"));
+await labTab.send("Page.navigate", { url: LAB.replace("127.0.0.1", "localhost") });
+await sleep(1500);
+const emptyElsewhere = !(await text("inventory-results"));
+await labTab.send("Page.navigate", { url: `${LAB}/shop?id=1` });
+await sleep(1500);
+const restored = /user_id = 42/.test(await text("inventory-results"));
+
+captured.archive = { "archive-status": await archiveDone };
+console.log("archive:", captured.archive["archive-status"].slice(0, 120));
+
 // 3. compare
 const { expect, forbidden } = await (await fetch(`${LAB}/expected.json`)).json();
 let failures = 0;
+for (const [ok, what] of [[keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
+}
 for (const [step, id, pattern] of expect) {
   const ok = new RegExp(pattern, "is").test(captured[step]?.[id] || "");
   if (!ok) failures++;

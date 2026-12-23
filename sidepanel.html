@@ -34,12 +34,14 @@
         <h2 class="sr-only">Overview</h2>
         <div class="scan-bar">
           <button id="scan-button" type="button" class="primary">Scan page</button>
-          <span class="muted small">Inventory, headers, cookies, technology, comments and reflections. Script review is separate.</span>
+          <span class="muted small">Page, headers, cookies, storage, technology, comments, reflections, scripts and source maps</span>
         </div>
+        <p id="results-page" class="muted small"></p>
         <p id="scan-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         <div id="severity-counts" class="sev-counts"></div>
         <div class="filter-row">
           <label class="check-label"><input id="hide-info" type="checkbox"> Hide Info</label>
+          <label class="check-label"><input id="show-hidden" type="checkbox"> <span id="hidden-count">Show not useful (0)</span></label>
           <button id="copy-findings-button" type="button" class="inline-button">Copy findings</button>
         </div>
         <div class="filter-row">
@@ -109,6 +111,12 @@
           <button id="cookies-button" type="button">Review cookies</button>
           <p id="cookies-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="cookies-results" class="results"></div>
+        </details>
+        <details class="card" open>
+          <summary>Browser storage <span class="muted">login tokens in localStorage / sessionStorage</span></summary>
+          <button id="storage-button" type="button">Check storage</button>
+          <p id="storage-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="storage-results" class="results"></div>
         </details>
       </section>
 

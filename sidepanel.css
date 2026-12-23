@@ -94,3 +94,8 @@ textarea { resize: vertical; }
   .filter-row .status { flex: 1 1 100%; margin-left: 0; text-align: left; }
   .button-row > button { flex: 1 1 auto; }
 }
+
+.finding-actions { display: flex; gap: 6px; margin-top: 6px; }
+.finding-actions .inline-button { margin-left: 0; }
+.finding-evidence { white-space: pre-line; }
+.finding.is-hidden { opacity: .6; }

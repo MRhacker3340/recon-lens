@@ -74,7 +74,7 @@ function response({ status = 200, headers = [], type = "basic", body = null, jso
 
 const ids = [
   "inventory-button", "inventory-status", "inventory-results", "sourcemaps-button",
-  "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
+  "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
   "export-findings-button", "findings-export-status",
   "tabs-access", "tabs-access-button", "target-host", "version",
   "headers-button", "headers-status", "headers-results",
@@ -170,12 +170,17 @@ globalThis.browser = {
         events.push("storage.local.set");
         Object.assign(localStore, values);
       },
-      async remove(key) { delete localStore[key]; },
+      async remove(keys) { for (const key of [].concat(keys)) delete localStore[key]; },
     },
   },
 };
 
+Object.assign(localStore, { pageInspectorHQToken: "hqext_old", pageInspectorHQUrl: "https://hq.example", "page-inspector-note:https://example.test": { text: "keep me" } });
 await import("../sidepanel.js");
+
+test("upgrading removes the old Kali HQ connection but keeps notes", () => {
+  assert.deepEqual(Object.keys(localStore), ["page-inspector-note:https://example.test"]);
+});
 
 test("side-panel tabs support roving keyboard focus and labelled panels", () => {
   let prevented = false;
@@ -237,7 +242,7 @@ test("cached active-tab metadata lets header permission request happen first", a
   assert.equal(events.includes("tabs.query"), false);
 });
 
-test("overview scan does not fetch scripts until the separate review action", async () => {
+test("Scan page also reviews scripts and web storage", async () => {
   scriptResult = {
     pageUrl: "https://example.test/page",
     title: "Test",
@@ -250,6 +255,9 @@ test("overview scan does not fetch scripts until the separate review action", as
     markers: [],
     comments: [],
     hits: [],
+    inlineScripts: [],
+    inlineScriptsTruncated: false,
+    entries: [{ area: "localStorage", name: "auth_token", value: "storage-canary-value" }, { area: "localStorage", name: "theme", value: "dark" }],
     metaNames: [],
     commentCount: 0,
     todoCount: 0,
@@ -268,9 +276,11 @@ test("overview scan does not fetch scripts until the separate review action", as
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(requestedUrls.some((url) => url.includes("cdn.example.test")), false);
-  assert.equal(elements.get("scripts-scan-button").disabled, true);
-  assert.match(elements.get("scan-status").textContent, /JavaScript review is separate/);
+  assert.equal(requestedUrls.some((url) => url.includes("cdn.example.test")), true);
+  assert.match(elements.get("scan-status").textContent, /^Scan finished · \d+ finding\(s\)\. Archive/);
+  const stored = findAll(elements.get("storage-results"), () => true).map((n) => String(n.textContent)).join("\n");
+  assert.match(stored, /localStorage · auth_token · \*\*\*\*/);
+  assert.doesNotMatch(stored, /storage-canary-value/);
 });
 
 test("script review lists sources first and requests host access before fetching", async () => {
@@ -398,7 +408,7 @@ test("Scan page fills the Overview with severity-ordered findings", async () => 
   scriptResult = {
     pageUrl: "https://example.test/page?q=labmarker", title: "t", links: [], linksTruncated: false,
     forms: [{ action: "https://example.test/login", method: "POST", fields: [{ name: "password", type: "password" }] }],
-    scripts: [], scriptsTruncated: false, inlineScripts: [], inlineScriptsTruncated: false,
+    scripts: [], scriptsTruncated: false, inlineScripts: [], inlineScriptsTruncated: false, entries: [],
     generators: [], markers: [], comments: [{ text: "/$", truncated: false }, { text: "TODO remove /internal/debug", truncated: false }],
     metaNames: [], commentCount: 2, todoCount: 1, fixmeCount: 0, urlMentionCount: 0, hits: [{ param: "q", context: "script", tag: "script", attr: "", encoded: false }],
   };
@@ -408,7 +418,7 @@ test("Scan page fills the Overview with severity-ordered findings", async () => 
   await click("scan-button");
   assert.equal(events[0], "permissions.request");
   const rendered = findAll(elements.get("findings"), () => true).map((n) => String(n.textContent)).join("\n");
-  assert.match(rendered, /sessionid: Session-like cookie lacks HttpOnly/);
+  assert.match(rendered, /Cookie sessionid · Session-like cookie lacks HttpOnly/);
   assert.match(rendered, /Parameter "q" reflected in script/);
   assert.match(rendered, /POST form without a CSRF-looking field/);
   assert.match(rendered, /Version disclosure in server/);
@@ -523,6 +533,7 @@ test("smoke: no button surfaces a JavaScript error (catches undeclared vars hidd
     markers: [],
     comments: [],
     metas: [],
+    entries: [],
     metaNames: [],
     commentCount: 0,
     todoCount: 0,
@@ -595,4 +606,30 @@ test("CORS probe renders the real verdict (regression: classifyCors was never im
   const rendered = findAll(elements.get("cors-results"), () => true).map((n) => String(n.textContent)).join("\n");
   assert.match(rendered, /credentials-with-reflection/);
   assert.doesNotMatch(rendered, /request failed/);
+});
+
+test("a finding card reveals, and stays hidden once marked not useful, also in exports", async () => {
+  const canary = `${"ghp"}_abcdefghijklmnopqrstuvwxyz1234567890`;
+  scriptResult = { scripts: [], scriptsTruncated: false, inlineScripts: [`k("${canary}")`, `j("${canary}")`], inlineScriptsTruncated: false };
+  await click("scripts-list-button");
+  await click("scripts-scan-button");
+  const cards = () => elements.get("findings").children.filter((c) => findAll(c, (n) => n.textContent === "GitHub token pattern").length);
+  assert.equal(cards().length, 1, "one card for two copies");
+  const button = (label) => findAll(cards()[0], (n) => n.textContent === label)[0];
+  await button("Reveal").listeners.get("click")();
+  assert.equal(findAll(cards()[0], (n) => n.textContent === canary).length, 1);
+  await button("Not useful").listeners.get("click")();
+  assert.equal(cards().length, 0);
+  assert.equal(JSON.stringify(localStore).includes(canary), false);
+  let exported;
+  const originalCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob) => { exported = blob; return "blob:x"; };
+  await click("export-findings-button");
+  URL.createObjectURL = originalCreate;
+  assert.doesNotMatch(await exported.text(), /GitHub token pattern/);
+  elements.get("show-hidden").checked = true;
+  elements.get("show-hidden").listeners.get("change")();
+  await button("Put back").listeners.get("click")();
+  assert.equal(cards().length, 1);
+  elements.get("show-hidden").checked = false;
 });

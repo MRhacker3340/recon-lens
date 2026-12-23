@@ -14,6 +14,7 @@ import {
   extractParameterNames,
   formatEndpoints,
   findMessageListenerCandidates,
+  findReferences,
   findSecretIndicators,
   findSourceMapReference,
   analyzeClientSideHints,
@@ -23,13 +24,15 @@ import {
   rankReflection,
   sanitizeUrl,
   sanitizeExportData,
+  secretKey,
   sensitiveParameter,
 } from "./analyze.js";
 
 const api = globalThis.browser || globalThis.chrome;
-const MAX_SCRIPTS = 25;
-const MAX_SCRIPT_ORIGINS = 12;
-const MAX_SCRIPT_BYTES = 1_000_000;
+const MAX_SCRIPTS = 100;
+const MAX_SCRIPT_ORIGINS = 20;
+const MAX_SCRIPT_BYTES = 5_000_000;
+const SCRIPT_FETCHES = 4; // parallel downloads
 const collected = {
   pageUrl: "",
   inventory: null,
@@ -42,6 +45,9 @@ const collected = {
   sourceMaps: null,
   clientHints: null,
   clientCandidates: null,
+  jwtFlags: null,
+  references: null,
+  storage: null,
   annotations: null,
   note: null,
 };
@@ -50,6 +56,14 @@ let cachedTabError = null;
 let scanning = false;
 const pinnedTabId = Number(new URLSearchParams(location.search).get("tab")) || null;
 let pendingScriptReview = null;
+// Unmasked secrets, by finding key. Memory only: never put these in `collected`, storage or an export.
+let rawValues = new Map();
+let hiddenFindings = new Set();
+let running = 0; // actions in progress; the target must not change under them
+let missedRefresh = false;
+let blockedScripts = 0;
+const savedSites = new Map(); // results of other tabs/sites, restored when you come back
+const MAX_SAVED_SITES = 10;
 
 function isWebUrl(value) {
   return /^https?:\/\//i.test(value || "");
@@ -57,6 +71,10 @@ function isWebUrl(value) {
 
 // The side panel stays open across navigation and tab switches, so the target is tracked, not cached once.
 async function refreshTab(tabId = null) {
+  if (running) {
+    missedRefresh = true;
+    return;
+  }
   try {
     let tab = null;
     if (pinnedTabId) tab = await api.tabs.get(pinnedTabId);
@@ -69,10 +87,12 @@ async function refreshTab(tabId = null) {
         tab = tabs.filter((t) => isWebUrl(t.url)).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0] || tab;
       }
     }
-    const changed = (tab?.url || "") !== (cachedTab?.url || "") || tab?.id !== cachedTab?.id;
+    const before = siteKey(cachedTab);
+    const changed = (tab?.url || "") !== (cachedTab?.url || "");
     cachedTab = tab || null;
     cachedTabError = null;
-    if (changed) onTargetChanged();
+    if (siteKey(cachedTab) !== before) await onSiteChanged(before);
+    else if (changed) onPageChanged();
   } catch (error) {
     cachedTabError = error;
   }
@@ -95,13 +115,59 @@ function renderTarget() {
   }
 }
 
-function onTargetChanged() {
-  for (const key of Object.keys(collected)) if (key !== "note") collected[key] = null;
+function siteKey(tab) {
+  return tab?.url && isWebUrl(tab.url) ? `${tab.id}|${new URL(tab.url).origin}` : "";
+}
+
+// Another tab or another site: put its results aside and bring back any earlier ones for the new site.
+async function onSiteChanged(previousKey) {
+  const results = [...document.querySelectorAll(".results")];
+  const statuses = [...document.querySelectorAll(".status")];
+  if (previousKey) {
+    savedSites.delete(previousKey);
+    savedSites.set(previousKey, {
+      collected: { ...collected },
+      rawValues,
+      results: results.map((node) => [...node.children]),
+      statuses: statuses.map((node) => [node.textContent, node.className]),
+    });
+    if (savedSites.size > MAX_SAVED_SITES) savedSites.delete(savedSites.keys().next().value);
+  }
+  const saved = savedSites.get(siteKey(cachedTab));
+  for (const key of Object.keys(collected)) collected[key] = saved ? saved.collected[key] : null;
+  rawValues = saved ? saved.rawValues : new Map();
+  results.forEach((node, i) => node.replaceChildren(...(saved ? saved.results[i] : [])));
+  statuses.forEach((node, i) => {
+    [node.textContent, node.className] = saved ? saved.statuses[i] : ["", "status"];
+  });
+  onPageChanged();
+  await loadHiddenFindings();
+  renderFindings();
+}
+
+// Same site, new address (single-page apps do this constantly): keep the results, drop what was tied to the old page.
+function onPageChanged() {
   pendingScriptReview = null;
-  for (const node of document.querySelectorAll(".results")) node.replaceChildren();
-  for (const node of document.querySelectorAll(".status")) node.textContent = "";
-  for (const id of ["scripts-scan-button", "sourcemaps-button"]) if (byId(id)) byId(id).disabled = true;
+  byId("scripts-scan-button").disabled = true;
+  byId("sourcemaps-button").disabled = !collected.sourceMaps?.length;
   resetCorsOptions();
+  const scanned = collected.pageUrl && cachedTab?.url && collected.pageUrl !== sanitizeUrl(cachedTab.url);
+  byId("results-page").textContent = scanned ? `Results are from ${collected.pageUrl}` : "";
+}
+
+const hiddenKey = () => `recon-lens-hidden:${new URL(cachedTab.url).origin}`;
+
+async function loadHiddenFindings() {
+  hiddenFindings = new Set();
+  if (!cachedTab?.url || !isWebUrl(cachedTab.url)) return;
+  const key = hiddenKey();
+  hiddenFindings = new Set((await api.storage.local.get(key))[key] || []);
+}
+
+async function toggleHidden(finding) {
+  if (!hiddenFindings.delete(finding.id)) hiddenFindings.add(finding.id);
+  if (hiddenFindings.size) await api.storage.local.set({ [hiddenKey()]: [...hiddenFindings].slice(-1000) });
+  else await api.storage.local.remove(hiddenKey());
   renderFindings();
 }
 
@@ -223,7 +289,7 @@ function activeTab() {
 
 function collectPageInventory() {
   const maxLinks = 300;
-  const maxScripts = 25;
+  const maxScripts = 100;
   const normalize = (value) => {
     try {
       const url = new URL(value, location.href);
@@ -248,9 +314,14 @@ function collectPageInventory() {
       })
       .slice(0, 100),
   }));
-  const scripts = [...document.scripts]
-    .filter((script) => script.src)
-    .map((script) => normalize(script.src))
+  // Tags in the page now, plus scripts it already loaded and removed (lazy chunks, tag managers).
+  const loaded = performance.getEntriesByType("resource")
+    .filter((entry) => entry.initiatorType === "script" || /\.m?js(?:[?#]|$)/i.test(entry.name))
+    .map((entry) => entry.name)
+    .filter((name) => !/\.(?:json|png|gif|jpe?g|svg|webp|css)(?:[?#]|$)/i.test(name));
+  const scripts = [...document.scripts].filter((script) => script.src).map((script) => script.src)
+    .concat([...document.querySelectorAll('link[rel="modulepreload"], link[rel="preload"][as="script"]')].map((link) => link.href), loaded)
+    .map(normalize)
     .filter(Boolean);
   const uniqueScripts = [...new Set(scripts)];
   return {
@@ -266,7 +337,7 @@ function collectPageInventory() {
 
 function collectPageScripts() {
   const maxInlineChars = 250_000;
-  const maxScripts = 25;
+  const maxScripts = 100;
   const normalize = (value) => {
     try {
       const url = new URL(value, location.href);
@@ -275,9 +346,14 @@ function collectPageScripts() {
       return "";
     }
   };
-  const scripts = [...document.scripts]
-    .filter((script) => script.src)
-    .map((script) => normalize(script.src))
+  // Tags in the page now, plus scripts it already loaded and removed (lazy chunks, tag managers).
+  const loaded = performance.getEntriesByType("resource")
+    .filter((entry) => entry.initiatorType === "script" || /\.m?js(?:[?#]|$)/i.test(entry.name))
+    .map((entry) => entry.name)
+    .filter((name) => !/\.(?:json|png|gif|jpe?g|svg|webp|css)(?:[?#]|$)/i.test(name));
+  const scripts = [...document.scripts].filter((script) => script.src).map((script) => script.src)
+    .concat([...document.querySelectorAll('link[rel="modulepreload"], link[rel="preload"][as="script"]')].map((link) => link.href), loaded)
+    .map(normalize)
     .filter(Boolean);
   const uniqueScripts = [...new Set(scripts)];
   const inlineScripts = [];
@@ -423,9 +499,28 @@ function collectPageReflections() {
   return { hits };
 }
 
+// Login tokens kept in Web Storage. Raw values come back to the panel only to be classified and masked.
+function collectWebStorage() {
+  const entries = [];
+  for (const area of ["localStorage", "sessionStorage"]) {
+    try {
+      const store = window[area];
+      for (let i = 0; i < store.length && entries.length < 300; i += 1) {
+        const name = store.key(i);
+        entries.push({ area, name, value: String(store.getItem(name)).slice(0, 20_000) });
+      }
+    } catch {
+      // Storage is blocked on this page.
+    }
+  }
+  return { entries };
+}
+
 async function extractFromActiveTab(func) {
   const tab = activeTab();
   if (!await ensure({ origins: [originPattern(tab.url)] })) throw new Error("Site access was not granted; nothing was read.");
+  const now = await api.tabs.get(tab.id);
+  if (now?.url && new URL(now.url).origin !== new URL(tab.url).origin) throw new Error("The tab moved to another site; nothing was read.");
   const [injection] = await api.scripting.executeScript({
     target: { tabId: tab.id },
     func,
@@ -535,7 +630,7 @@ async function runInventory() {
 async function readLimitedResponse(response) {
   const length = Number(response.headers.get("content-length"));
   if (Number.isFinite(length) && length > MAX_SCRIPT_BYTES) {
-    throw new Error("Script exceeds the 1 MB size limit.");
+    throw new Error("Script exceeds the 5 MB size limit.");
   }
   if (!response.body) return "";
   const reader = response.body.getReader();
@@ -548,7 +643,7 @@ async function readLimitedResponse(response) {
       total += value.byteLength;
       if (total > MAX_SCRIPT_BYTES) {
         await reader.cancel();
-        throw new Error("Script exceeds the 1 MB size limit.");
+        throw new Error("Script exceeds the 5 MB size limit.");
       }
       chunks.push(value);
     }
@@ -595,6 +690,7 @@ async function listScripts() {
   collected.clientHints = null;
   collected.clientCandidates = null;
   collected.jwtFlags = null;
+  collected.references = null;
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
   const { tab, data } = await extractFromActiveTab(collectPageScripts);
@@ -648,6 +744,7 @@ async function scanListedScripts() {
       const keep = new Set(allowed);
       pending.selectedAssets = pending.selectedAssets.filter((url) => keep.has(new URL(url).origin));
       pending.omittedAssets = true;
+      pending.blockedOrigins = pending.selectedOrigins.filter((origin) => !keep.has(origin));
     }
   }
   const findings = [];
@@ -659,6 +756,7 @@ async function scanListedScripts() {
   const sourceMaps = [];
   const clientHints = [];
   const clientCandidates = [];
+  const references = [];
   let truncatedFiles = 0;
   let endpointListTruncated = false;
 
@@ -678,17 +776,19 @@ async function scanListedScripts() {
         reveal: () => label.replace(indicator.masked, raw),
         ...(indicator.type === "JWT-like token" ? { decode: () => decodeJwt(raw) } : {}),
       } : label);
+      if (raw) rawValues.set(secretKey(indicator, `${sourceLabel}:${indicator.line}:${indicator.column}`), raw);
       indicators.push({ ...indicator, source: sourceLabel });
     }
 
     // Relative fetch()/axios paths resolve against the page that runs the script, not the CDN that hosts it.
-    const endpointReport = extractJsEndpoints(source, pageRequestUrl(pending.tabUrl).href, 100);
+    const endpointReport = extractJsEndpoints(source, pageRequestUrl(pending.tabUrl).href, 500);
     if (endpointReport.truncated) endpointListTruncated = true;
     for (const endpoint of endpointReport.endpoints) {
       const current = endpoints.get(endpoint.url);
       if (current) {
         if (!current.sources.includes(sourceLabel)) current.sources.push(sourceLabel);
-      } else if (endpoints.size < 500) {
+        if (endpoint.method) current.method ||= endpoint.method;
+      } else if (endpoints.size < 2000) {
         endpoints.set(endpoint.url, {
           ...endpoint,
           host: new URL(endpoint.url).origin,
@@ -709,6 +809,7 @@ async function scanListedScripts() {
     }
     const hints = analyzeClientSideHints(source);
     if (hints.length) clientHints.push({ source: sourceLabel, hints });
+    for (const reference of findReferences(source)) references.push({ ...reference, source: sourceLabel });
     for (const candidate of findMessageListenerCandidates(source)) {
       clientCandidates.push({ ...candidate, source: sourceLabel });
     }
@@ -720,7 +821,11 @@ async function scanListedScripts() {
   }
 
   let completed = 0;
-  for (const sourceUrl of pending.selectedAssets) {
+  const queue = [...pending.selectedAssets];
+  const worker = async () => {
+    for (let sourceUrl = queue.shift(); sourceUrl; sourceUrl = queue.shift()) await inspectAsset(sourceUrl);
+  };
+  const inspectAsset = async (sourceUrl) => {
     try {
       const { source, sourceMapHeader } = await fetchScript(sourceUrl);
       const sourceLabel = sanitizeUrl(sourceUrl);
@@ -728,14 +833,15 @@ async function scanListedScripts() {
       completed += 1;
     } catch (error) {
       const reason = error.message?.startsWith("HTTP ")
-        || error.message === "Script exceeds the 1 MB size limit."
+        || error.message === "Script exceeds the 5 MB size limit."
         || error.message === "Response is not identified as JavaScript or plain text."
         ? error.message
         : "Request failed or timed out.";
       findings.push(`Skipped · ${sanitizeUrl(sourceUrl)} · ${reason}`);
       secretRows.push(`Skipped · ${sanitizeUrl(sourceUrl)} · ${reason}`);
     }
-  }
+  };
+  await Promise.all(Array.from({ length: SCRIPT_FETCHES }, worker));
 
   collected.pageUrl = sanitizeUrl(pending.tabUrl);
   collected.indicators = indicators;
@@ -748,6 +854,7 @@ async function scanListedScripts() {
   collected.jwtFlags = jwtFlags;
   collected.clientHints = clientHints;
   collected.clientCandidates = clientCandidates;
+  collected.references = references;
   addGroup(results, `INDICATORS · ${findings.filter((item) => !item.startsWith("Skipped")).length}`, secretRows);
   if (!findings.length) addGroup(results, "RESULT", ["No configured indicators found in the inspected scripts."]);
   const capNote = pending.data.scriptsTruncated || pending.omittedAssets
@@ -756,14 +863,17 @@ async function scanListedScripts() {
   const inlineNote = pending.data.inlineScriptsTruncated ? " Inline script data reached the size limit." : "";
   const fileCapNote = truncatedFiles ? ` The 50-match-per-file cap applied to ${truncatedFiles} file(s).` : "";
   const groupedEndpoints = new Map();
+  const isRoute = (endpoint) => endpoint.kind === "route" || endpoint.kind === "sensitive route";
   for (const endpoint of collected.endpoints.endpoints) {
-    groupedEndpoints.set(endpoint.host, [...(groupedEndpoints.get(endpoint.host) || []), endpoint]);
+    const group = isRoute(endpoint) ? `ROUTES IN CODE (UNVERIFIED) · ${endpoint.host}` : `API ENDPOINTS · ${endpoint.host}`;
+    groupedEndpoints.set(group, [...(groupedEndpoints.get(group) || []), endpoint]);
   }
-  for (const [host, items] of groupedEndpoints) {
+  for (const [group, items] of [...groupedEndpoints].sort(([a], [b]) => a.localeCompare(b))) {
+    items.sort((a, b) => (a.kind !== "sensitive route") - (b.kind !== "sensitive route"));
     const urls = items.map((endpoint) => endpoint.url);
     const origin = new URL(pending.tabUrl).origin;
-    addGroup(results, `API-LIKE ENDPOINTS · ${host} · ${items.length}${endpointListTruncated ? " · capped" : ""}`,
-      items.map((endpoint) => `${endpoint.url} · ${endpoint.sources.join(", ")}`),
+    addGroup(results, `${group} · ${items.length}${endpointListTruncated ? " · capped" : ""}`,
+      items.map((endpoint) => `${endpoint.kind === "sensitive route" ? "★ " : ""}${endpoint.method ? `${endpoint.method} ` : ""}${endpoint.url} · ${endpoint.sources.join(", ")}`),
       [
         { label: "curl", text: formatEndpoints(urls, "curl", origin) },
         { label: "ffuf", text: formatEndpoints(urls, "ffuf", origin) },
@@ -780,6 +890,7 @@ async function scanListedScripts() {
   currentPage.textContent = currentPage.value;
   corsSelect.append(currentPage);
   for (const endpoint of collected.endpoints.endpoints) {
+    if (isRoute(endpoint) || !isWebUrl(endpoint.url) || endpoint.url.includes("{id}")) continue;
     const option = document.createElement("option");
     option.value = endpoint.url;
     option.textContent = endpoint.url;
@@ -801,10 +912,14 @@ async function scanListedScripts() {
     clientCandidates.map((candidate) =>
       `${candidate.source}:${candidate.line}:${candidate.column} · no .origin reference within ${candidate.contextLength} characters · review manually`),
   );
+  addGroup(results, `REFERENCES · ${references.length} · NOT SECRETS`, references.map((item) => `${item.type} · ${item.value} · ${item.source}`));
+  const blocked = pending.blockedOrigins || [];
+  blockedScripts = blocked.length;
+  if (blocked.length) addGroup(results, "NOT READ · SITE ACCESS NOT GRANTED", blocked);
   setStatus(
     "scripts-status",
-    `Inspected ${completed} external scripts and ${pending.data.inlineScripts.length} inline scripts. Secret values remain masked; source maps were not fetched.${capNote}${inlineNote}${fileCapNote}`,
-    "good",
+    `Inspected ${completed} external scripts and ${pending.data.inlineScripts.length} inline scripts. Secret values remain masked; source maps were not fetched.${blocked.length ? ` ${blocked.length} script site(s) were not read: choose List scripts, then Grant + scan to allow them.` : ""}${capNote}${inlineNote}${fileCapNote}`,
+    blocked.length ? "warn" : "good",
   );
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
@@ -942,6 +1057,33 @@ async function runCookieCheck() {
   setStatus("cookies-status", "Only cookie metadata was retained; cookie values were discarded.", "good");
 }
 
+async function runStorageCheck() {
+  clear(byId("storage-results"));
+  collected.storage = null;
+  const { tab, data } = await extractFromActiveTab(collectWebStorage);
+  const items = [];
+  const rows = [];
+  for (const { area, name, value } of data.entries) {
+    const [secret] = findSecretIndicators(value).matches;
+    if (secret) {
+      const key = secretKey(secret, `${area}: ${name}`);
+      rawValues.set(key, secret.raw);
+      const decoded = secret.type === "JWT-like token" ? decodeJwt(secret.raw) : null;
+      const label = `${area} · ${name} · ${secret.type} · ${secret.masked}${decoded?.flags.length ? ` · ${decoded.flags.join(", ")}` : ""}`;
+      rows.push({ label, reveal: () => label.replace(secret.masked, secret.raw), ...(decoded ? { decode: () => decoded } : {}) });
+      items.push({ area, name, secret: { ...secret } });
+    } else if (value && sensitiveParameter(name.split(/[.:/]/).pop())) {
+      rows.push({ label: `${area} · ${name} · ****`, reveal: () => `${area} · ${name} · ${value}` });
+      items.push({ area, name });
+    }
+  }
+  collected.pageUrl = sanitizeUrl(tab.url);
+  collected.storage = items;
+  addGroup(byId("storage-results"), `TOKENS IN WEB STORAGE · ${items.length} OF ${data.entries.length} ENTRIES`, rows.length ? rows : ["No login tokens or keys found."]);
+  addGroup(byId("storage-results"), "ALL ENTRY NAMES", data.entries.map((entry) => `${entry.area} · ${entry.name}`));
+  setStatus("storage-status", "Read locally. Values stay masked and are never saved or exported.", "good");
+}
+
 async function runArchiveLookup() {
   clear(byId("archive-results"));
   collected.archive = null;
@@ -1033,11 +1175,12 @@ async function runAnnotationReview() {
     const safeText = secret ? comment.text.replace(secret.raw, secret.masked) : comment.text;
     const label = `[${tags.join(", ") || "comment"}] ${safeText}${comment.truncated ? " … (truncated)" : ""}`;
     if (secret?.raw) {
+      rawValues.set(secretKey(secret, "HTML comment"), secret.raw);
       commentRows.push({ label, reveal: () => label.replace(secret.masked, secret.raw) });
     } else {
       commentRows.push(label);
     }
-    return { text: safeText, truncated: comment.truncated, tags, ...(secret ? { masked: secret.masked } : {}) };
+    return { text: safeText, truncated: comment.truncated, tags, ...(secret ? { secret: { ...secret } } : {}) };
   });
   collected.annotations = { ...data, comments: safeComments };
   addGroup(byId("annotations-results"), `COMMENTS · ${realComments.length}${noise ? ` · ${noise} framework markers hidden` : ""}${data.commentsTruncated ? " · capped" : ""}`,
@@ -1169,13 +1312,18 @@ async function deleteNote() {
   setStatus("notes-status", "Deleted the saved note for this site.", "good");
 }
 
+// Exports leave out what you marked "not useful".
+function exportFindings() {
+  return buildFindings(collected).filter((f) => !hiddenFindings.has(f.id)).map(({ id, rawKey, ...finding }) => finding);
+}
+
 function exportPayload() {
   const results = {};
-  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
+  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "references", "storage", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
     if (collected[section] !== null) results[section] = collected[section];
   }
   if (byId("include-notes").checked && collected.note) results.note = collected.note;
-  if (Object.keys(results).length) results.findings = buildFindings(collected);
+  if (Object.keys(results).length) results.findings = exportFindings();
   if (!Object.keys(results).length) {
     throw new Error("Run an inspection action before exporting.");
   }
@@ -1225,7 +1373,7 @@ function downloadFindingsExport() {
     schema: "recon-lens/findings/v1",
     exportedAt: new Date().toISOString(),
     pageUrl: collected.pageUrl,
-    findings: buildFindings(collected),
+    findings: exportFindings(),
   });
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   downloadBlob(blob, `recon-lens-findings-${new Date().toISOString().slice(0, 10)}.json`);
@@ -1236,6 +1384,7 @@ async function bindAction(buttonId, statusId, action) {
   const button = byId(buttonId);
   button.addEventListener("click", async () => {
     button.disabled = true;
+    running += 1;
     setStatus(statusId, "Working…");
     try {
       await action();
@@ -1243,7 +1392,12 @@ async function bindAction(buttonId, statusId, action) {
       setStatus(statusId, error?.message || "The action failed.", "warn");
     } finally {
       button.disabled = false;
+      running -= 1;
       renderFindings();
+      if (!running && missedRefresh) {
+        missedRefresh = false;
+        await refreshTab();
+      }
     }
   });
 }
@@ -1255,6 +1409,7 @@ await bindAction("cookies-button", "cookies-status", runCookieCheck);
 await bindAction("scripts-list-button", "scripts-status", listScripts);
 await bindAction("scripts-scan-button", "scripts-status", scanListedScripts);
 await bindAction("sourcemaps-button", "scripts-status", checkSourceMaps);
+await bindAction("storage-button", "storage-status", runStorageCheck);
 await bindAction("archive-button", "archive-status", runArchiveLookup);
 await bindAction("technology-button", "technology-status", runTechnologyCheck);
 await bindAction("annotations-button", "annotations-status", runAnnotationReview);
@@ -1271,26 +1426,30 @@ function renderFindings() {
   const container = byId("findings");
   const counts = byId("severity-counts");
   if (!container) return;
-  const all = buildFindings(collected);
-  const visible = byId("hide-info")?.checked ? all.filter((f) => f.severity !== "info") : all;
+  const found = buildFindings(collected);
+  const all = found.filter((f) => !hiddenFindings.has(f.id));
+  const showHidden = byId("show-hidden").checked;
+  byId("hidden-count").textContent = `Show not useful (${found.length - all.length})`;
+  const visible = (showHidden ? found : all).filter((f) => f.severity !== "info" || !byId("hide-info").checked);
   counts.replaceChildren(...["high", "medium", "low", "info"].map((sev) => {
     const chip = document.createElement("span");
     chip.className = `sev-chip sev-${sev}`;
     chip.textContent = `${all.filter((f) => f.severity === sev).length} ${sev}`;
     return chip;
   }));
-  if (!all.length) {
+  if (!visible.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
     empty.textContent = Object.values(collected).some((v) => v !== null && v !== "")
-      ? "No findings from the checks run so far."
+      ? found.length ? "Nothing left to show. Change the filters above to see the rest." : "No findings from the checks run so far."
       : "Press Scan page to analyse the current tab. Use only on authorized targets.";
     container.replaceChildren(empty);
     return;
   }
   container.replaceChildren(...visible.map((f) => {
     const card = document.createElement("div");
-    card.className = `finding ${f.severity}`;
+    const isHidden = hiddenFindings.has(f.id);
+    card.className = `finding ${f.severity}${isHidden ? " is-hidden" : ""}`;
     const head = document.createElement("div");
     head.className = "finding-head";
     const sev = document.createElement("span");
@@ -1311,13 +1470,42 @@ function renderFindings() {
       line.textContent = text;
       card.append(line);
     }
+    if (f.locations.length) {
+      const places = document.createElement("div");
+      places.className = "finding-evidence";
+      places.textContent = f.locations.slice(0, 5).join("\n") + (f.locations.length > 5 ? `\n+ ${f.locations.length - 5} more` : "");
+      card.append(places);
+    }
+    const actions = document.createElement("div");
+    actions.className = "finding-actions";
+    const copy = smallButton("Copy", async () => {
+      try {
+        await navigator.clipboard.writeText(findingText(f));
+        copy.textContent = "Copied";
+      } catch {
+        copy.textContent = "Copy failed";
+      }
+    });
+    if (f.rawKey && rawValues.has(f.rawKey)) {
+      const reveal = smallButton("Reveal", () => {
+        card.children[1].textContent = rawValues.get(f.rawKey);
+        reveal.remove();
+      });
+      actions.append(reveal);
+    }
+    actions.append(copy, smallButton(isHidden ? "Put back" : "Not useful", () => toggleHidden(f)));
+    card.append(actions);
     return card;
   }));
 }
 
+function findingText(f) {
+  return [`[${f.severity.toUpperCase()}] ${f.area}: ${f.title}`, f.evidence, ...f.locations, f.confirm && `→ ${f.confirm}`]
+    .filter(Boolean).join("\n    ");
+}
+
 function findingsText() {
-  return buildFindings(collected).map((f) =>
-    `[${f.severity.toUpperCase()}] ${f.area}: ${f.title}${f.evidence ? `\n    ${f.evidence}` : ""}${f.confirm ? `\n    → ${f.confirm}` : ""}`).join("\n");
+  return buildFindings(collected).filter((f) => !hiddenFindings.has(f.id)).map(findingText).join("\n");
 }
 
 async function runScan() {
@@ -1330,8 +1518,9 @@ async function runScan() {
   }
   scanning = true;
   const steps = [
-    ["Inventory", runInventory], ["Headers", runHeaderCheck], ["Cookies", runCookieCheck],
+    ["Inventory", runInventory], ["Headers", runHeaderCheck], ["Cookies", runCookieCheck], ["Browser storage", runStorageCheck],
     ["Technology", runTechnologyCheck], ["Comments", runAnnotationReview], ["Reflections", runReflectionCheck],
+    ["Scripts", listScripts], ["Script scan", scanListedScripts],
   ];
   const failed = [];
   try {
@@ -1344,12 +1533,22 @@ async function runScan() {
       }
       renderFindings();
     }
+    if (collected.sourceMaps?.length) {
+      setStatus("scan-status", "Scanning · Source maps…");
+      try {
+        await checkSourceMaps();
+      } catch (error) {
+        failed.push(`Source maps: ${error?.message || "failed"}`);
+      }
+    }
   } finally {
     scanning = false;
     renderFindings();
   }
-  const total = buildFindings(collected).length;
-  setStatus("scan-status", `Scan finished · ${total} finding(s). JavaScript review is separate.${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
+  onPageChanged();
+  if (blockedScripts) failed.push(`${blockedScripts} script site(s) need your permission (JavaScript tab)`);
+  const total = buildFindings(collected).filter((f) => !hiddenFindings.has(f.id)).length;
+  setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
     failed.length ? "warn" : "good");
 }
 
@@ -1384,6 +1583,7 @@ for (const tabButton of tabButtons) {
 
 byId("version").textContent = `v${api.runtime.getManifest?.().version || ""}`;
 byId("hide-info").addEventListener("change", renderFindings);
+byId("show-hidden").addEventListener("change", renderFindings);
 byId("copy-findings-button").addEventListener("click", async () => {
   const button = byId("copy-findings-button");
   try {
@@ -1400,5 +1600,7 @@ api.tabs.onActivated?.addListener(({ tabId }) => { if (!pinnedTabId) void refres
 api.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   if ((pinnedTabId || cachedTab?.id) === tabId && (changeInfo.url || changeInfo.status === "complete")) void refreshTab(tabId);
 });
+// Up to v0.2.0 the extension could store a Kali HQ address and token. That link is gone, so wipe them. Notes are kept.
+await api.storage.local.remove(["pageInspectorHQUrl", "pageInspectorHQTarget", "pageInspectorHQToken", "autoScopeBadge"]);
 await refreshTab();
 renderFindings();

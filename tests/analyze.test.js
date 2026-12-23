@@ -20,6 +20,7 @@ import {
   findMessageListenerCandidates,
   formatEndpoints,
   findSecretIndicators,
+  findReferences,
   isSourceMapBody,
   findSourceMapReference,
   isS3Reference,
@@ -454,7 +455,7 @@ test("findings are severity-ordered and conservative", () => {
   assert.equal(f[0].severity, "high");
   assert.equal(f[0].area, "CORS");
   const titles = f.map((x) => `${x.severity}:${x.title}`);
-  assert.ok(titles.includes("medium:sessionid: Session-like cookie lacks HttpOnly"));
+  assert.ok(titles.includes("medium:Cookie sessionid · Session-like cookie lacks HttpOnly"));
   assert.ok(titles.includes('medium:Parameter "q" reflected in script'));
   assert.ok(titles.includes("low:Source map exposed"));
   assert.ok(titles.includes("low:Version disclosure in server"));
@@ -463,4 +464,84 @@ test("findings are severity-ordered and conservative", () => {
   assert.ok(titles.includes("info:Content-Security-Policy: missing"));
   const order = f.map((x) => ({ high: 0, medium: 1, low: 2, info: 3 })[x.severity]);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
+});
+
+const fake = (prefix, n, chars = "a1B2c3D4e5F6g7H8i9J0") => prefix.join("") + chars.repeat(20).slice(0, n);
+
+test("known key formats are recognised whatever the variable is called (tokens assembled here: none is real)", () => {
+  const samples = {
+    "Google API key": fake(["AI", "za"], 35), "GitHub token pattern": fake(["github", "_pat_"], 60), "GitLab access token": fake(["glp", "at-"], 20),
+    "Slack token": fake(["xo", "xb-"], 40), "Stripe live secret key": fake(["sk", "_live_"], 24), "Sentry auth token": fake(["sntr", "ys_"], 50),
+    "AI provider API key": fake(["sk-", "ant-"], 50), "npm access token": fake(["np", "m_"], 36), "Mapbox secret token": `${fake(["sk", ".eyJ"], 20)}.${fake([], 20)}`,
+    "SendGrid API key": `${fake(["S", "G."], 22)}.${fake([], 43)}`, "Shopify access token": fake(["shp", "at_"], 32, "0123456789abcdef"),
+  };
+  for (const [type, value] of Object.entries(samples)) {
+    const { matches } = findSecretIndicators(`q("${value}")`);
+    assert.deepEqual(matches.map((m) => m.type), [type], type);
+    assert.equal(matches[0].raw, value);
+    assert.equal(JSON.stringify(matches).includes(value), false);
+  }
+});
+
+test("a specific key format is not reported again as a generic assignment", () => {
+  const { matches } = findSecretIndicators(`apiKey: "${fake(["sk", "_live_"], 24)}", secret: "correct-horse-battery"`);
+  assert.deepEqual(matches.map((m) => m.type), ["Stripe live secret key", "Hardcoded credential-like assignment"]);
+});
+
+test("ordinary code is not reported as a secret or a reference", () => {
+  const source = `const a="sk-button-primary"; const v="10.2.14"; const h="https://www.example.com/test"; const c="risk_live_dashboard"; x("npm_config_registry")`;
+  assert.deepEqual(findSecretIndicators(source).matches, []);
+  assert.deepEqual(findReferences(source), []);
+});
+
+test("references are listed separately from secrets", () => {
+  const source = `a="http://10.0.4.12:8080/x"; b="https://jira.acme.internal/y"; c="https://api-staging.example.com/v1"; d="https://demo.firebaseio.com"`;
+  assert.deepEqual(findReferences(source).map((r) => r.type).sort(), ["Firebase project", "Internal address", "Internal address", "Non-production host"]);
+  assert.deepEqual(findSecretIndicators(source).matches, []);
+});
+
+test("endpoints cover common call styles, with method and template parameters", () => {
+  const source = "fetch(`/api/users/${id}/orders`);$.ajax({url:\"/account/export\"});x.open('POST','/account/delete');http.put('/account/settings');"
+    + "r={path:'/admin/users'};new WebSocket('wss://ws.example.com/live');fetch(base+'/internal/users');u='https://api.example.com/users';f=`${host}/billing/plans`";
+  const found = Object.fromEntries(extractJsEndpoints(source, "https://www.example.com/").endpoints.map((e) => [e.url, e]));
+  assert.deepEqual(Object.keys(found).sort(), [
+    "https://api.example.com/users", "https://www.example.com/account/delete", "https://www.example.com/account/export", "https://www.example.com/account/settings",
+    "https://www.example.com/admin/users", "https://www.example.com/api/users/{id}/orders", "https://www.example.com/billing/plans",
+    "https://www.example.com/internal/users", "wss://ws.example.com/live"]);
+  assert.equal(found["https://www.example.com/account/delete"].method, "POST");
+  assert.equal(found["https://www.example.com/account/settings"].method, "PUT");
+  assert.equal(found["https://www.example.com/admin/users"].kind, "sensitive route");
+});
+
+test("assets, other companies' links, MIME types and tiny strings are not endpoints", () => {
+  const source = `a="/img/logo.svg";b="https://www.w3.org/2000/svg";c="text/html";d="/g";e="//";f="/>";g="/static/app.css";h="https://react.dev/errors/418";m.get("name")`;
+  assert.deepEqual(extractJsEndpoints(source, "https://www.example.com/").endpoints, []);
+});
+
+test("scanning a large minified bundle stays fast", () => {
+  const chunk = `function a(e,t){return e?"/x/"+t:{"k":'v',path:"/users/list"}}var b="${"Zm9v".repeat(40)}",c=\`t\${a}\`;`;
+  const source = chunk.repeat(Math.ceil(5_000_000 / chunk.length));
+  const start = performance.now();
+  findSecretIndicators(source);
+  findReferences(source);
+  extractJsEndpoints(source, "https://www.example.com/", 500);
+  const took = performance.now() - start;
+  assert.ok(took < 5000, `${Math.round(took)} ms for 5 MB`);
+});
+
+test("the same secret in several places is one finding with every location", () => {
+  const indicator = (source) => ({ type: "Slack token", confidence: "high", masked: "xoxb…1234", source, line: 1, column: 2 });
+  const findings = buildFindings({
+    indicators: [indicator("a.js"), indicator("b.js")],
+    annotations: { comments: [{ text: "x", tags: ["credential-like"], secret: { type: "Slack token", confidence: "high", masked: "xoxb…1234" } }] },
+  });
+  assert.equal(findings.length, 1);
+  assert.deepEqual(findings[0].locations, ["a.js:1:2", "b.js:1:2", "HTML comment"]);
+});
+
+test("exports keep our own wording and flags, and still redact secrets", () => {
+  const [finding] = buildFindings({ cookies: [{ name: "sessionid", domain: "x.test", path: "/", flags: ["Session-like cookie lacks HttpOnly"] }] });
+  assert.equal(sanitizeExportData(finding).title, "Cookie sessionid · Session-like cookie lacks HttpOnly");
+  assert.deepEqual(sanitizeExportData({ session: true, secure: false }), { session: true, secure: false });
+  assert.equal(sanitizeExportData("password: hunter2"), "password: [REDACTED]");
 });

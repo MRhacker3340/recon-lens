@@ -9,33 +9,64 @@ const SENSITIVE_SEGMENTS = new Set([
   "assertion", "ticket", "samlresponse",
 ]);
 
+// Specific formats first, the generic assignment last: a value already matched by a specific format is not reported twice.
+// `note` replaces the default "check whether it is live" advice.
 const SECRET_SIGNATURES = [
-  {
-    type: "AWS access key ID pattern",
-    confidence: "medium",
-    pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  },
-  {
-    type: "GitHub token pattern",
-    confidence: "high",
-    pattern: /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g,
-  },
-  {
-    type: "JWT-like token",
-    confidence: "medium",
-    pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-  },
-  {
-    type: "Private key header",
-    confidence: "high",
-    pattern: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g,
-  },
+  { type: "AWS access key ID pattern", confidence: "medium", pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g },
+  { type: "GitHub token pattern", confidence: "high", pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{40,})\b/g },
+  { type: "GitLab access token", confidence: "high", pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { type: "Slack token", confidence: "high", pattern: /\bxox[abeoprs]-[A-Za-z0-9-]{20,}/g },
+  { type: "Slack webhook URL", confidence: "high", pattern: /https:\/\/hooks\.slack\.com\/(?:services|workflows)\/[A-Za-z0-9/_-]{20,}/g },
+  { type: "Stripe live secret key", confidence: "high", pattern: /\b[sr]k_live_[A-Za-z0-9]{20,}\b/g },
+  { type: "Sentry auth token", confidence: "high", pattern: /\bsntry[su]_[A-Za-z0-9+/=_-]{40,}/g },
+  { type: "AI provider API key", confidence: "high", pattern: /\bsk-(?:ant-|proj-|svcacct-|or-v1-)[A-Za-z0-9_-]{30,}/g },
+  { type: "npm access token", confidence: "high", pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: "SendGrid API key", confidence: "high", pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
+  { type: "Shopify access token", confidence: "high", pattern: /\bshp(?:at|ca|pa|ss)_[A-Fa-f0-9]{32}\b/g },
+  { type: "Mapbox secret token", confidence: "high", pattern: /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
+  { type: "Azure SAS signature", confidence: "medium", pattern: /[?&]sig=([A-Za-z0-9%+/=]{40,})/g,
+    note: "Check the sp= (permissions) and se= (expiry) values in the same URL." },
+  { type: "Google API key", confidence: "low", pattern: /\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g,
+    note: "Browser keys are public by design. Only reportable if it works for a paid or private API without restrictions." },
+  { type: "JWT-like token", confidence: "medium", pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
+  { type: "Private key header", confidence: "high", pattern: /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/g },
   {
     type: "Hardcoded credential-like assignment",
     confidence: "low",
     pattern: /(?:api[-_]?key|client[-_]?secret|access[-_]?token|authorization|password|passwd|secret)\s*["']?\s*[:=]\s*["']((?!(?:your|example|test|dummy|placeholder|changeme|replace|process\.env)\b)[^"'`\r\n]{12,})["']/gi,
   },
 ];
+const SECRET_NOTES = new Map(SECRET_SIGNATURES.filter((s) => s.note).map((s) => [s.type, s.note]));
+
+// Not secrets: public identifiers and addresses that show where to look next. Kept apart from SECRET_SIGNATURES
+// because that list also drives HTML-comment severity and export redaction.
+const REFERENCE_SIGNATURES = [
+  { type: "Internal address", pattern: /(?<=["'`/@])(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d{2,5})?(?![\d.])/g },
+  { type: "Internal address", pattern: /https?:\/\/[\w.-]+\.(?:internal|corp|local|lan|intranet)(?![\w.-])(?::\d{2,5})?/gi },
+  { type: "Non-production host", pattern: /https?:\/\/(?:[\w-]+\.)*(?:[\w-]+-)?(?:dev|staging|stage|uat|qa|preprod|sandbox)\d*(?:\.[\w-]+){2,}/gi },
+  { type: "Firebase project", pattern: /https?:\/\/[\w-]+(?:\.[\w-]+)?\.(?:firebaseio\.com|firebasedatabase\.app)/gi },
+  { type: "Supabase project", pattern: /https?:\/\/[a-z0-9]{20}\.supabase\.(?:co|in)/gi },
+  { type: "Sentry DSN", pattern: /https?:\/\/[0-9a-f]{32}@[\w.-]+\/\d+/gi },
+  { type: "Cloud storage bucket", pattern: /https?:\/\/(?:[\w.-]+\.s3[\w.-]*\.amazonaws\.com|storage\.googleapis\.com\/[\w.-]+|[\w-]+\.blob\.core\.windows\.net\/[\w$-]+)/gi },
+  { type: "Twilio account SID", pattern: /\bAC[0-9a-f]{32}\b/g },
+];
+
+export function findReferences(source) {
+  const found = new Map();
+  for (const { type, pattern } of REFERENCE_SIGNATURES) {
+    for (const [match] of source.matchAll(pattern)) {
+      if (found.size >= 100) return [...found.values()];
+      const value = /^https?:/i.test(match) ? sanitizeUrl(match) : match;
+      if (value) found.set(`${type}|${value}`, { type, value });
+    }
+  }
+  return [...found.values()];
+}
+
+// Identity of a secret without the secret: same type + same masked value = same card.
+export function secretKey(indicator, where = "") {
+  return `secret|${indicator.type}|${indicator.masked}${indicator.masked === "****" ? `|${where}` : ""}`;
+}
 
 export function sensitiveParameter(name) {
   const lowered = String(name).toLowerCase();
@@ -93,6 +124,7 @@ function sanitizeExportText(value) {
 }
 
 export function sanitizeExportData(value, key = "") {
+  if (value === null || typeof value === "boolean") return value; // e.g. a cookie's session: true
   if (sensitiveParameter(key)) return "[REDACTED]";
   if (typeof value === "string") return sanitizeExportText(value);
   if (Array.isArray(value)) {
@@ -250,6 +282,7 @@ export function isS3Reference(value) {
 
 export function findSecretIndicators(source) {
   const matches = [];
+  const spans = [];
   let truncated = false;
   for (const signature of SECRET_SIGNATURES) {
     signature.pattern.lastIndex = 0;
@@ -259,7 +292,10 @@ export function findSecretIndicators(source) {
         break;
       }
       const value = match[1] || match[0];
-      const start = match.index + (match[1] ? match[0].indexOf(match[1]) : 0);
+      const start = match.index + (match[1] ? match[0].lastIndexOf(match[1]) : 0);
+      const end = start + value.length;
+      if (spans.some(([from, to]) => start < to && end > from)) continue;
+      spans.push([start, end]);
       const before = source.slice(0, start);
       const lastLineBreak = before.lastIndexOf("\n");
       const entry = {
@@ -316,46 +352,88 @@ export function extractParameterNames(pageUrl, links = [], forms = []) {
   };
 }
 
-export function extractJsEndpoints(source, baseUrl, limit = 200) {
-  const maxItems = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 200, 200));
+const API_PATH = /^\/(?:[\w-]+\/)?(?:api|v\d+|graphql|rest|auth|oauth|rpc|service)(?:\/|$)/i;
+const ROUTE_PATH = /^\/[A-Za-z_{][\w\-.~/{}:%@]{2,}$/;
+const NOT_ENDPOINT = /\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|ico|bmp|woff2?|ttf|eot|otf|mp4|mp3|webm|avif|map|html?)$/i;
+
+// Same company, roughly: compares the last two labels (three for co.uk-style suffixes).
+function sameSite(a, b) {
+  const tail = (host) => {
+    const labels = host.split(".");
+    if (/^[\d.]+$/.test(host) || labels.length < 3) return host;
+    return labels.slice(labels.at(-2).length <= 3 && labels.at(-1).length === 2 ? -3 : -2).join(".");
+  };
+  return tail(a) === tail(b);
+}
+
+export function extractJsEndpoints(rawSource, baseUrl, limit = 200) {
+  // `/users/${id}/orders` -> /users/{id}/orders ; `${base}/users` -> /users
+  const source = rawSource.replace(/`\$\{[^{}`]*\}(?=\/)/g, "`").replace(/\$\{[^{}`]*\}/g, "{id}");
+  const maxItems = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 200, 500));
   const endpoints = new Map();
   const operations = new Set();
   let truncated = false;
-  const addEndpoint = (raw, kind) => {
+  const addEndpoint = (raw, kind, method = "") => {
     try {
-      const url = sanitizeUrl(new URL(raw, baseUrl).href);
-      if (!url || endpoints.has(url)) return true;
+      const parsed = new URL(raw, baseUrl);
+      const socket = /^wss?:$/.test(parsed.protocol) ? parsed.protocol : "";
+      let url = sanitizeUrl(socket ? parsed.href.replace(/^ws/, "http") : parsed.href);
+      if (!url) return true;
+      if (socket) url = url.replace(/^http/, "ws");
+      url = url.replaceAll("%7Bid%7D", "{id}");
+      const current = endpoints.get(url);
+      if (current) {
+        if (method && !current.method) current.method = method;
+        return true;
+      }
       if (endpoints.size >= maxItems) {
         truncated = true;
         return false;
       }
-      endpoints.set(url, { url, kind });
+      endpoints.set(url, { url, kind, ...(method ? { method } : {}) });
       return true;
     } catch {
       return true;
     }
   };
-  const literals = /(["'`])((?:https?:\/\/|\/\/|\/)[^"'`\s<>]{1,2048})\1/g;
+
+  // Strongest evidence first: real request calls (with the method when the code names it), then string literals.
+  const calls = /(?:\bfetch|\baxios(?:\.([\w$]+))?|\$\.(?:get|post|ajax|getJSON))\s*\(\s*(["'`])([^"'`\s<>]{1,2048})\2/g;
+  for (const match of source.matchAll(calls)) {
+    const verb = /^(?:get|post|put|patch|delete)$/i.test(match[1] || "") ? match[1].toUpperCase() : "";
+    if (!addEndpoint(match[3], "request call", verb)) break;
+  }
+  const xhrCalls = /\.open\s*\(\s*(["'`])([A-Za-z]{3,7})\1\s*,\s*(["'`])([^"'`\s<>]{1,2048})\3/g;
+  for (const match of source.matchAll(xhrCalls)) {
+    if (!addEndpoint(match[4], "XHR request", match[2].toUpperCase())) break;
+  }
+  const clientCalls = /\.(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`\s<>]{2,2048})\2/g;
+  for (const match of source.matchAll(clientCalls)) {
+    if (!addEndpoint(match[3], "request call", match[1].toUpperCase())) break;
+  }
+
+  const base = new URL(baseUrl);
+  const literals = /(["'`])((?:(?:https?|wss?):\/\/|\/\/|\/)[^"'`\s<>]{1,2048})\1/g;
   for (const match of source.matchAll(literals)) {
-    const raw = match[2];
-    let path;
+    let url;
     try {
-      path = new URL(raw, baseUrl).pathname;
+      url = new URL(match[2], baseUrl);
     } catch {
       continue;
     }
-    if (!/^\/(?:api|v\d+|graphql|rest|auth|oauth|rpc|service)(?:\/|$)/i.test(path)) continue;
-    if (/^\/(?:api|rest|v\d+)\/?$/i.test(path)) continue; // bare prefixes like "/api" are base URLs, not endpoints
-    if (!addEndpoint(raw, "API-like path")) break;
-  }
-
-  const calls = /(?:fetch|axios(?:\.[\w$]+)?)\s*\(\s*(["'`])([^"'`\s<>]{1,2048})\1/g;
-  for (const match of source.matchAll(calls)) {
-    if (!addEndpoint(match[2], "request call")) break;
-  }
-  const xhrCalls = /\.open\s*\(\s*(["'`])[^"'`]*\1\s*,\s*(["'`])([^"'`\s<>]{1,2048})\2/g;
-  for (const match of source.matchAll(xhrCalls)) {
-    if (!addEndpoint(match[3], "XHR request")) break;
+    const path = url.pathname.replaceAll("%7B", "{").replaceAll("%7D", "}");
+    const absolute = !/^\/(?!\/)/.test(match[2]);
+    if (/^wss?:/.test(url.protocol)) {
+      if (!addEndpoint(match[2], "WebSocket")) break;
+      continue;
+    }
+    if (NOT_ENDPOINT.test(path) || /^\/(?:api|rest|v\d+)\/?$/i.test(path)) continue; // assets and bare "/api" base URLs
+    let kind = "";
+    if (API_PATH.test(path)) kind = "API-like path";
+    else if (absolute && url.hostname !== base.hostname && !sameSite(url.hostname, base.hostname)) continue;
+    else if (absolute && /(?:^|[.-])api[.-]/i.test(url.hostname) && path.length > 1) kind = "API-like path";
+    else if (ROUTE_PATH.test(path)) kind = INTERESTING_PATH.test(path) ? "sensitive route" : "route";
+    if (kind && !addEndpoint(match[2], kind)) break;
   }
 
   const operationPattern = /\b(query|mutation|subscription)\s+([_A-Za-z][_0-9A-Za-z]*)/g;
@@ -449,6 +527,7 @@ export function decodeJwt(token) {
         /role|admin|scope|perm|group|tenant/i.test(key) || hasPrivilegedClaim(nested));
     };
     if (hasPrivilegedClaim(payload)) flags.push("privileged-claim");
+    if (payload.role === "service_role") flags.push("supabase-service-role");
     return { header, payload, flags };
   } catch {
     return null;
@@ -717,7 +796,24 @@ const SEV_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
 // Conservative on purpose: most programs treat missing headers / versions as informational.
 export function buildFindings(c) {
   const out = [];
-  const add = (severity, area, title, evidence = "", confirm = "") => out.push({ severity, area, title, evidence, confirm });
+  const seen = new Map();
+  // One card per issue: repeats of the same key only add a location. `rawKey` lets the panel find the unmasked value in memory.
+  const add = (severity, area, title, evidence = "", confirm = "", { key = "", location = "", rawKey = "" } = {}) => {
+    const id = key || `${area}|${title}|${evidence}`;
+    const current = seen.get(id);
+    if (current) {
+      if (location && !current.locations.includes(location)) current.locations.push(location);
+      return;
+    }
+    const finding = { id, severity, area, title, evidence, confirm, locations: location ? [location] : [], ...(rawKey ? { rawKey } : {}) };
+    seen.set(id, finding);
+    out.push(finding);
+  };
+  const addSecret = (secret, area, location) => {
+    const key = secretKey(secret, location);
+    add({ high: "high", medium: "medium" }[secret.confidence] || "low", area, secret.type, secret.masked,
+      SECRET_NOTES.get(secret.type) || "Check whether the value is live and in scope before reporting.", { key, location, rawKey: key });
+  };
   if (c.headers) {
     for (const h of c.headers.checks || []) {
       if (h.severity === "ok") continue;
@@ -730,22 +826,18 @@ export function buildFindings(c) {
   for (const ck of c.cookies || []) {
     for (const flag of ck.flags || []) {
       const sev = /HttpOnly/.test(flag) ? "medium" : /Secure/.test(flag) ? "low" : "info";
-      add(sev, "Cookies", `${ck.name}: ${flag}`, `${ck.domain}${ck.path}`);
+      add(sev, "Cookies", `Cookie ${ck.name} · ${flag}`, `${ck.domain}${ck.path}`);
     }
   }
-  const short = (source) => {
-    try {
-      return new URL(source).pathname.split("/").filter(Boolean).pop() || source;
-    } catch {
-      return source;
-    }
-  };
-  for (const ind of c.indicators || []) {
-    add(ind.confidence === "high" ? "high" : ind.confidence === "medium" ? "medium" : "low", "JavaScript",
-      `${ind.type} in ${short(ind.source)}`, `${ind.masked} · ${ind.source}:${ind.line}:${ind.column}`, "Reveal it in the JS tab and check whether the key is live and in scope.");
-  }
+  for (const ind of c.indicators || []) addSecret(ind, "JavaScript", `${ind.source}:${ind.line}:${ind.column}`);
   for (const jwt of c.jwtFlags || []) {
     if (jwt.flags.includes("alg-none")) add("high", "JavaScript", "JWT with alg:none embedded in page/script", jwt.source, "Candidate: check whether the server accepts unsigned tokens (confirm in Burp).");
+    if (jwt.flags.includes("supabase-service-role")) add("high", "JavaScript", "Supabase service_role key in client code", jwt.source, "This key bypasses row-level security. Confirm with one harmless read, then report.");
+  }
+  for (const ref of c.references || []) add("info", "JavaScript", ref.type, ref.value, "", { location: ref.source });
+  for (const item of c.storage || []) {
+    if (item.secret) addSecret(item.secret, "Storage", `${item.area}: ${item.name}`);
+    else add("info", "Storage", `Sensitive-looking value in ${item.area}`, item.name, "Readable by any script on the page, so an XSS could steal it.");
   }
   for (const m of c.sourceMaps || []) {
     if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, "Download it and grep the original source for secrets and routes.");
@@ -764,7 +856,7 @@ export function buildFindings(c) {
     else if (row.verdict === "reflects-arbitrary-origin") add("medium", "CORS", "Arbitrary origin reflected (no credentials)", row.url);
   }
   for (const cm of c.annotations?.comments || []) {
-    if (cm.tags?.includes("credential-like")) add("high", "Comments", "Credential-like value in HTML comment", cm.masked || "", "Reveal it in the Recon tab.");
+    if (cm.secret) addSecret(cm.secret, "Comments", "HTML comment");
     else if (cm.tags?.some((t) => ["url", "path", "todo", "fixme"].includes(t))) add("info", "Comments", `HTML comment (${cm.tags.join(", ")})`, cm.text.slice(0, 120));
   }
   const inv = c.inventory;

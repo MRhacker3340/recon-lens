@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 SITE_PORT, CDN_PORT = 8098, 8099
 FAKE_GH = "ghp_" + "Lab0FakeToken0For0Extension0Tests0" + "1234"
 FAKE_AWS = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
+FAKE_SLACK = "xo" + "xb-000000000000-" + "LabFakeSlackToken0Removed0Script"
 FAKE_PASSWORD = "Sup3rS3cretLabPassw0rd!"
 
 
@@ -53,12 +54,18 @@ INDEX = [
 E2E_EXPECT = [
     ("scan", "findings", r"HIGH.*JWT with alg:none"),
     ("scan", "findings", r"HIGH.*GitHub token pattern"),
-    ("scan", "findings", r"HIGH.*Credential-like value in HTML comment"),
-    ("scan", "findings", r"MEDIUM.*AWS access key ID pattern"),
+    ("scan", "findings", r"HIGH\s+Slack token\s.*removed\.js"),
+    ("scan", "findings", r"GitHub token pattern(?=(?:(?!HIGH|MEDIUM).)*app\.js)(?=(?:(?!HIGH|MEDIUM).)*removed\.js)"),  # one card, both files
+    ("scan", "findings", r"MEDIUM\s+AWS access key ID pattern(?:(?!MEDIUM).)*HTML comment"),
+    ("scan", "findings", r"localStorage: lab\.auth_token"),
+    ("scan", "findings", r"INFO\s+Internal address.*jira\.lab\.internal"),
+    ("scan", "scripts-results", r"★ http://127\.0\.0\.1:8098/admin/users"),
+    ("scan", "scripts-results", r"PUT http://127\.0\.0\.1:8098/account/settings"),
+    ("scan", "scripts-results", r"/api/v3/teams/\{id\}/members"),
     ("scan", "findings", r'MEDIUM.*Parameter "q" reflected in (?:script|attr:onmouseover)'),
     ("scan", "findings", r"LOW.*Message listener without a nearby origin-check reference \(candidate\)"),
-    ("scan", "findings", r"MEDIUM.*sessionid: Session-like cookie lacks HttpOnly"),
-    ("scan", "findings", r"INFO.*lang: SameSite is missing or unspecified"),
+    ("scan", "findings", r"MEDIUM.*Cookie sessionid · Session-like cookie lacks HttpOnly"),
+    ("scan", "findings", r"INFO.*Cookie lang · SameSite is missing or unspecified"),
     ("scan", "findings", r"LOW.*Source map exposed"),
     ("scan", "findings", r"INFO.*Content-Security-Policy: missing"),
     ("scan", "findings", r"INFO.*S3 bucket referenced"),
@@ -74,7 +81,7 @@ E2E_EXPECT = [
     ("archive", "archive-status", r"No archived URLs|archive\.org returned|busy|did not answer|Could not reach"),
 ]
 # Text that must NEVER appear anywhere in the panel or export (raw secrets / cookie values).
-E2E_FORBIDDEN = [FAKE_PASSWORD, FAKE_GH, FAKE_AWS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
+E2E_FORBIDDEN = [FAKE_PASSWORD, FAKE_GH, FAKE_AWS, FAKE_SLACK, JWT_HS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
 
 
 class Site(BaseHTTPRequestHandler):
@@ -201,6 +208,10 @@ class Site(BaseHTTPRequestHandler):
 <script>
   var searchTerm = "{marker}";
   window.__LAB_CONFIG__ = {{ apiBase: "/api/v1", sessionJwt: "{JWT_NONE}", client_secret: "lab-client-secret-0123456789" }};
+  localStorage.setItem("lab.auth_token", "{JWT_HS}");
+  localStorage.setItem("theme", "dark");
+  // loaded, then removed from the page: only the browser's resource list still knows it
+  const lazy = document.createElement("script"); lazy.src = "/static/removed.js"; lazy.onload = () => lazy.remove(); document.head.append(lazy);
   function track(x) {{ console.log("track", x); }}
 </script>
 <script src="{cdn}/static/jquery-3.5.1.min.js"></script>
@@ -304,8 +315,18 @@ if (window.parent !== window) parent.postMessage("ready", "*");  // only when fr
 """
 
 
+REMOVED_JS = f"""
+notify("{FAKE_SLACK}"); again("{FAKE_GH}");
+const routes = [{{ path: "/admin/users" }}, {{ path: "/billing/plans" }}];
+client.put("/account/settings", {{}}); fetch(`/api/v3/teams/${{team}}/members`);
+const jira = "https://jira.lab.internal/browse";
+"""
+
+
 class SiteWithStatic(Site):
     def do_GET(self):
+        if urlparse(self.path).path == "/static/removed.js":
+            return self.send(200, REMOVED_JS, "application/javascript")
         if urlparse(self.path).path == "/static/api-calls.js":
             return self.send(200, API_CALLS_JS, "application/javascript")
         super().do_GET()
