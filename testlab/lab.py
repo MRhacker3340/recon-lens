@@ -75,13 +75,24 @@ E2E_EXPECT = [
     ("scan", "scripts-results", r"127\.0\.0\.1:8098/api/v2/orders"),
     ("scan", "scripts-results", r"query GetUser"),
     ("scan", "headers-results", r"X-Content-Type-Options · missing"),
+    ("access", "access-results", r"B CAN READ A's DATA · http://127\.0\.0\.1:8098/idor/orders/1001 · B got 4 of 4"),
+    ("access", "access-results", r"B CAN READ A's DATA · http://127\.0\.0\.1:8098/idor/bearer/1001"),
+    ("access", "access-results", r"public · http://127\.0\.0\.1:8098/idor/public"),
+    ("access", "access-results", r"B gets different data · http://127\.0\.0\.1:8098/idor/me"),
+    ("access", "access-results", r"blocked · http://127\.0\.0\.1:8098/idor/safe/1001 · B got HTTP 403"),
+    ("access", "findings", r"HIGH\s+Account B can read account A's data"),
+    ("access", "same-account", r"still account A"),
+    ("dom", "findings", r"MEDIUM\s+\?name reaches innerHTML"),
+    ("dom", "findings", r"MEDIUM\s+\?item is put into a fetch path"),
+    ("dom", "findings", r"MEDIUM\s+Message listener without an origin check"),
+    ("dom", "findings", r"LOW\s+Login link without state"),
     ("cors", "findings", r"HIGH.*Arbitrary origin reflected with credentials"),
     ("secure", "headers-results", r"Clickjacking protection · present"),
     ("redirect", "target-host", r"127\.0\.0\.1:8098/shop"),  # the tab follows the 302; the panel must follow too
     ("archive", "archive-status", r"No archived URLs|archive\.org returned|busy|did not answer|Could not reach"),
 ]
 # Text that must NEVER appear anywhere in the panel or export (raw secrets / cookie values).
-E2E_FORBIDDEN = [FAKE_PASSWORD, FAKE_GH, FAKE_AWS, FAKE_SLACK, JWT_HS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
+E2E_FORBIDDEN = ["lab-token-of-", "a-session-value", "1 Lab Street", FAKE_PASSWORD, FAKE_GH, FAKE_AWS, FAKE_SLACK, JWT_HS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
 
 
 class Site(BaseHTTPRequestHandler):
@@ -156,6 +167,14 @@ class Site(BaseHTTPRequestHandler):
         if path == "/nohead":
             return self.send(200, page("No HEAD", "<h1>GET works, HEAD returns 405</h1>" + expect_table([
                 ("Security headers", "Falls back to one GET; reports the missing headers instead of an error")])))
+        if path == "/two":
+            return self.two_accounts()
+        if path in ("/as/a", "/as/b"):
+            return self.send(302, "", headers=[("Set-Cookie", f"lab_session={path[-1]}-session-value; Path=/; HttpOnly"), ("Location", "/two")])
+        if path.startswith("/idor/"):
+            return self.idor(path)
+        if path == "/dom":
+            return self.send(200, page("DOM page", DOM_PAGE), headers=[("Content-Security-Policy", "script-src 'unsafe-inline' 'self'; object-src 'none'")])
         if path.startswith("/api/"):
             return self.api(path)
         if path == "/expected.json":
@@ -163,6 +182,38 @@ class Site(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             return self.send(404, b"", "text/plain")
         self.send(404, "not found", "text/plain")
+
+    def two_accounts(self):
+        me = "b" if "lab_session=b" in (self.headers.get("Cookie") or "") else "a"
+        return self.send(200, page("Two accounts", f"<h1>Logged in as {me}</h1><script>const me = '{me}';" + TWO_JS + "</script>"))
+
+    def idor(self, path):
+        """One endpoint per outcome; `me` comes from the cookie, or the bearer token for /idor/bearer/*."""
+        cookie = self.headers.get("Cookie") or ""
+        me = "a" if "lab_session=a" in cookie else "b" if "lab_session=b" in cookie else ""
+        bearer = (self.headers.get("Authorization") or "").removeprefix("Bearer lab-token-of-")
+        private = {"id": 1001, "owner": "a", "email": "a@lab.test", "address": "1 Lab Street"}
+        if path == "/idor/public":
+            return self.json_reply(200, {"plan": "free", "price": 9, "currency": "EUR"})
+        if path.startswith("/idor/bearer/"):
+            return self.json_reply(200, private) if bearer in ("a", "b") else self.json_reply(401, {"error": "login"})
+        if not me:
+            return self.json_reply(401, {"error": "login"})
+        if path == "/idor/me":
+            return self.json_reply(200, {"id": me, "email": f"{me}@lab.test", "name": f"User {me}", "token_count": len(me) * (3 if me == "a" else 7)})
+        if path == "/idor/safe/1001":
+            return self.json_reply(200, private) if me == "a" else self.json_reply(403, {"error": "forbidden"})
+        if path == "/idor/orders/1001":  # the bug: no owner check
+            return self.json_reply(200, private)
+        if path == "/idor/logout":
+            Site.logouts += 1
+            return self.json_reply(200, {"bye": me, "ok": 1})
+        self.json_reply(404, {})
+
+    logouts = 0
+
+    def json_reply(self, code, data):
+        return self.send(code, json.dumps(data), "application/json")
 
     def api(self, path):
         if path == "/api/public":
@@ -321,6 +372,22 @@ const routes = [{{ path: "/admin/users" }}, {{ path: "/billing/plans" }}];
 client.put("/account/settings", {{}}); fetch(`/api/v3/teams/${{team}}/members`);
 const jira = "https://jira.lab.internal/browse";
 """
+
+
+TWO_JS = """
+for (const p of ["/idor/public", "/idor/me", "/idor/safe/1001", "/idor/orders/1001"]) fetch(p);
+if (me === "a") fetch("/idor/logout");
+const x = new XMLHttpRequest(); x.open("GET", "/idor/bearer/1001"); x.setRequestHeader("Authorization", "Bearer lab-token-of-" + me); x.send();
+"""
+DOM_PAGE = """<h1>DOM page</h1><div id="out"></div><div id="safe"></div><script>
+const q = new URLSearchParams(location.search);
+document.getElementById("out").innerHTML = "Hello " + q.get("name");
+document.getElementById("safe").textContent = q.get("safe");
+fetch("/api/items/" + q.get("item"));
+fetch("/api/search?q=" + encodeURIComponent(q.get("term")));
+window.addEventListener("message", (e) => { document.getElementById("out").innerHTML = e.data; });
+window.addEventListener("message", (e) => { if (e.origin !== location.origin) return; console.log(e.data); });
+</script><a href="https://login.lab.test/authorize?client_id=lab&response_type=code&redirect_uri=https://lab.test/cb">Login</a>"""
 
 
 class SiteWithStatic(Site):

@@ -271,6 +271,44 @@ export function detectTechnologies({ generators = [], scripts = [], markers = []
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 }
 
+export const isRedirectParameter = (name) =>
+  /^(?:next|url|to|goto|target|dest(?:ination)?|continue|rurl|redir|callback|return|back)$|redirect|return[-_]?(?:to|url|uri|path)|(?:back|success|callback|continue|next|dest(?:ination)?)[-_]?(?:url|uri)$/i.test(String(name));
+
+export function findLoginUrls(source) {
+  const urls = [];
+  for (const [match] of source.matchAll(/https?:\/\/[^"'`\s<>\\]{1,300}[?&]client_id=[^"'`\s<>\\]{1,1500}/g)) {
+    if (urls.length >= 20) break;
+    urls.push(match.replaceAll("&amp;", "&"));
+  }
+  return urls;
+}
+
+// OAuth / OpenID authorization link. Returns null for anything else. All issues are candidates: the server may still check.
+export function analyzeLoginUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  const q = url.searchParams;
+  if (!/^https?:$/.test(url.protocol) || !q.get("client_id") || !(q.has("response_type") || q.has("redirect_uri"))) return null;
+  const issues = [];
+  const add = (severity, title, confirm) => issues.push({ severity, title, confirm });
+  const type = (q.get("response_type") || "").toLowerCase().split(/\s+/);
+  const pkce = q.has("code_challenge");
+  if (!q.get("state")) {
+    add(pkce || q.has("nonce") ? "info" : "low", "Login link without state",
+      pkce || q.has("nonce") ? "PKCE or nonce may cover this. Check whether a login started by an attacker can be finished by a victim." : "Candidate login CSRF: start a login as yourself, then open the callback link in another account's browser.");
+  }
+  if (type.includes("token")) add("low", "Login returns the token in the address (implicit flow)", "The token can leak through redirects and history. Try redirect_uri variations.");
+  if (type.includes("code") && !pkce) add("info", "Login without PKCE", "Only matters for public clients (single-page and mobile apps).");
+  if (pkce && (q.get("code_challenge_method") || "plain").toLowerCase() === "plain") add("low", "PKCE uses the weak plain method", "Check whether S256 is accepted and whether the check is enforced at all.");
+  const redirect = q.get("redirect_uri") || "";
+  if (/^http:\/\/(?!localhost|127\.|\[::1\])/i.test(redirect)) add("low", "Login sends the code to an unencrypted http:// address", "Check whether that address is really accepted.");
+  return { url: sanitizeUrl(url.href), issues };
+}
+
 export function isS3Reference(value) {
   try {
     const hostname = new URL(value).hostname.toLowerCase();
@@ -834,6 +872,21 @@ export function buildFindings(c) {
     if (jwt.flags.includes("alg-none")) add("high", "JavaScript", "JWT with alg:none embedded in page/script", jwt.source, "Candidate: check whether the server accepts unsigned tokens (confirm in Burp).");
     if (jwt.flags.includes("supabase-service-role")) add("high", "JavaScript", "Supabase service_role key in client code", jwt.source, "This key bypasses row-level security. Confirm with one harmless read, then report.");
   }
+  for (const row of c.access || []) {
+    if (row.verdict === "open") add(row.severity, "Access", "Account B can read account A's data", `${row.url} · ${row.detail}`, "Candidate IDOR: confirm by hand that this data is private to A.");
+    else if (row.verdict === "part") add("low", "Access", "Account B gets part of account A's data", `${row.url} · ${row.detail}`, "Compare the two answers by hand.");
+  }
+  for (const f of c.dom?.flows || []) {
+    const extra = { key: `dom|${f.source}|${f.sink}|${f.type}`, location: f.at };
+    if (f.type === "html" || f.type === "script") add(f.type === "script" ? "high" : "medium", "DOM XSS", `${f.source} reaches ${f.sink}`, "", "Candidate: try a harmless marker like x\"'<y and see whether it stays unencoded.", extra);
+    else if (f.type === "url" && f.wholeUrl !== false) add("low", "DOM XSS", `${f.source} reaches ${f.sink}`, "", "Check whether javascript: or another site's address is accepted.", extra);
+    else if (f.type === "request" && f.inPath && !f.encoded) add("medium", "Path traversal", `${f.source} is put into a ${f.sink} path`, "", "Candidate client-side path traversal: try ../ in the value and watch which address is called.", extra);
+  }
+  for (const l of c.dom?.listeners || []) {
+    if (!l.checksOrigin && !l.native) add("medium", "postMessage", "Message listener without an origin check", l.code, "Candidate: read the handler, then send it a message from another site.", { key: `listener|${l.at}|${l.code}`, location: l.at });
+  }
+  for (const login of c.logins || []) for (const issue of login.issues) add(issue.severity, "Login", issue.title, "", issue.confirm, { key: `login|${issue.title}`, location: login.url });
+  for (const item of c.redirects || []) add("info", "Login", `Redirect parameter "${item.name}"`, item.where, "Candidate open redirect: try your own domain, //domain and /\\domain.");
   for (const ref of c.references || []) add("info", "JavaScript", ref.type, ref.value, "", { location: ref.source });
   for (const item of c.storage || []) {
     if (item.secret) addSecret(item.secret, "Storage", `${item.area}: ${item.name}`);
@@ -842,7 +895,7 @@ export function buildFindings(c) {
   for (const m of c.sourceMaps || []) {
     if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, "Download it and grep the original source for secrets and routes.");
   }
-  for (const candidate of c.clientCandidates || []) {
+  for (const candidate of c.dom ? [] : c.clientCandidates || []) {
     add("low", "JavaScript", "Message listener without a nearby origin-check reference (candidate)",
       `${candidate.source}:${candidate.line}:${candidate.column}`,
       `Static heuristic only: no .origin reference was found in the next ${candidate.contextLength} characters. Review the listener and any delegated validation manually; no message was sent.`);

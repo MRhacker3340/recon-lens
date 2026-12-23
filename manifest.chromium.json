@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "116",
   "name": "Recon Lens",
   "version": "0.2.0",
   "description": "Recon Lens: side-panel page recon for authorized web pentesting. Findings-first scan, JS secrets/endpoints, header audit, archive, CORS, DevTools capture.",

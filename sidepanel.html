@@ -124,6 +124,36 @@
       <section id="panel-tests" class="tab-panel" data-panel="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
         <h2 class="sr-only">Tests</h2>
         <details class="card" open>
+          <summary>Two-account access test <span class="muted">repeats A's reads as B</span></summary>
+          <p class="muted small">Use two accounts you own. Only GET requests are repeated, about two a second, and only to the hosts below.</p>
+          <label class="field-label" for="access-scope">Hosts you are allowed to test (one per line, *.example.com works)</label>
+          <textarea id="access-scope" rows="2" placeholder="This page's host" spellcheck="false"></textarea>
+          <div class="button-row">
+            <button id="access-a-button" type="button">1 · Record as A</button>
+            <button id="access-b-button" type="button" class="secondary-button" disabled>2 · Switch to B</button>
+            <button id="access-run-button" type="button" class="secondary-button" disabled>3 · Test as B</button>
+            <button id="access-stop-button" type="button" class="danger-button" disabled>Stop</button>
+          </div>
+          <p id="access-status" class="status" data-keep role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="access-results" class="results" data-keep></div>
+          <div id="access-list" class="access-list"></div>
+        </details>
+        <details class="card" open>
+          <summary>DOM XSS helper <span class="muted">reloads the page once</span></summary>
+          <p class="muted small">Shows where values from the address reach page code or requests, and every message listener. Sends no payloads.</p>
+          <button id="dom-button" type="button">Reload and watch</button>
+          <p id="dom-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="dom-results" class="results"></div>
+        </details>
+        <details class="card" open>
+          <summary>Login &amp; redirect check <span class="muted">no requests</span></summary>
+          <label class="field-label" for="login-url">Paste a login link (optional: copy the address when the login page opens)</label>
+          <input id="login-url" type="url" autocomplete="off" placeholder="https://login.example.com/authorize?client_id=…">
+          <button id="login-button" type="button">Check login links</button>
+          <p id="login-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="login-results" class="results"></div>
+        </details>
+        <details class="card" open>
           <summary>Parameter reflections <span class="muted">no requests</span></summary>
           <button id="reflections-button" type="button">Check reflections</button>
           <p id="reflections-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>

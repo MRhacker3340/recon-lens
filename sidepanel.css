@@ -99,3 +99,6 @@ textarea { resize: vertical; }
 .finding-actions .inline-button { margin-left: 0; }
 .finding-evidence { white-space: pre-line; }
 .finding.is-hidden { opacity: .6; }
+.access-list { max-height: 260px; overflow: auto; }
+.access-list .check-label { align-items: flex-start; margin: 4px 0; }
+.access-list input { flex: none; margin-top: 3px; }

@@ -26,7 +26,11 @@ import {
   sanitizeExportData,
   secretKey,
   sensitiveParameter,
+  analyzeLoginUrl,
+  findLoginUrls,
+  isRedirectParameter,
 } from "./analyze.js";
+import { setupTests } from "./access-ui.js";
 
 const api = globalThis.browser || globalThis.chrome;
 const MAX_SCRIPTS = 100;
@@ -48,6 +52,11 @@ const collected = {
   jwtFlags: null,
   references: null,
   storage: null,
+  access: null,
+  dom: null,
+  logins: null,
+  redirects: null,
+  loginUrls: null,
   annotations: null,
   note: null,
 };
@@ -121,8 +130,8 @@ function siteKey(tab) {
 
 // Another tab or another site: put its results aside and bring back any earlier ones for the new site.
 async function onSiteChanged(previousKey) {
-  const results = [...document.querySelectorAll(".results")];
-  const statuses = [...document.querySelectorAll(".status")];
+  const results = [...document.querySelectorAll(".results:not([data-keep])")];
+  const statuses = [...document.querySelectorAll(".status:not([data-keep])")];
   if (previousKey) {
     savedSites.delete(previousKey);
     savedSites.set(previousKey, {
@@ -596,6 +605,7 @@ function renderInventory(data) {
     `${host.origin} · ${host.relation} · ${host.links} links · ${host.scripts} scripts`);
   collected.pageUrl = inventory.pageUrl;
   collected.inventory = inventory;
+  reviewLogins();
   addGroup(results, `PAGE · ${inventory.pageUrl}`, [
     `Title: ${data.title || "(untitled)"}`,
     `Query parameter names: ${inventory.queryParameterNames.join(", ") || "(none)"}`,
@@ -617,6 +627,39 @@ function renderInventory(data) {
   addGroup(results, "HOSTS · GROUPED", hosts);
   addGroup(results, "MIXED-CONTENT REFERENCES · ALREADY LINKED", inventory.mixedContent);
   addGroup(results, "S3 REFERENCES · ALREADY LINKED · NOT PROBED", inventory.s3References);
+}
+
+// Login links and redirect parameters seen so far (page, forms, scripts, or one pasted by hand). Sends nothing.
+function reviewLogins(pasted = "") {
+  const inventory = collected.inventory;
+  const urls = [pasted, cachedTab?.url, ...(inventory?.links || []), ...(inventory?.forms || []).map((form) => form.action), ...(collected.loginUrls || [])].filter(Boolean);
+  const logins = new Map((collected.logins || []).map((login) => [login.url, login]));
+  const redirects = new Map((collected.redirects || []).map((item) => [item.name, item]));
+  for (const url of urls) {
+    const login = analyzeLoginUrl(url);
+    if (login) logins.set(login.url, login);
+    else if (isWebUrl(url)) {
+      for (const name of new URL(url).searchParams.keys()) if (isRedirectParameter(name) && !redirects.has(name)) redirects.set(name, { name, where: sanitizeUrl(url) });
+    }
+  }
+  for (const form of inventory?.forms || []) {
+    for (const field of form.fields) if (isRedirectParameter(field.name) && !redirects.has(field.name)) redirects.set(field.name, { name: field.name, where: `form ${form.action || "(same page)"}` });
+  }
+  collected.logins = [...logins.values()];
+  collected.redirects = [...redirects.values()];
+  const results = byId("login-results");
+  clear(results);
+  addGroup(results, `LOGIN LINKS · ${collected.logins.length}`, collected.logins.map((login) => `${login.url} · ${login.issues.map((issue) => issue.title).join("; ") || "nothing unusual"}`));
+  addGroup(results, `REDIRECT PARAMETERS · ${collected.redirects.length}`, collected.redirects.map((item) => `${item.name} · ${item.where}`));
+}
+
+function runLoginCheck() {
+  activeTab();
+  const pasted = byId("login-url").value.trim();
+  if (pasted && !analyzeLoginUrl(pasted)) throw new Error("That is not an OAuth/OpenID login link (it needs client_id and response_type or redirect_uri).");
+  reviewLogins(pasted);
+  collected.pageUrl ||= sanitizeUrl(cachedTab.url);
+  setStatus("login-status", `${collected.logins.length} login link(s), ${collected.redirects.length} redirect parameter(s). Nothing was sent.`, "good");
 }
 
 async function runInventory() {
@@ -757,6 +800,7 @@ async function scanListedScripts() {
   const clientHints = [];
   const clientCandidates = [];
   const references = [];
+  const loginUrls = new Set();
   let truncatedFiles = 0;
   let endpointListTruncated = false;
 
@@ -809,6 +853,7 @@ async function scanListedScripts() {
     }
     const hints = analyzeClientSideHints(source);
     if (hints.length) clientHints.push({ source: sourceLabel, hints });
+    for (const url of findLoginUrls(source)) loginUrls.add(url);
     for (const reference of findReferences(source)) references.push({ ...reference, source: sourceLabel });
     for (const candidate of findMessageListenerCandidates(source)) {
       clientCandidates.push({ ...candidate, source: sourceLabel });
@@ -855,6 +900,8 @@ async function scanListedScripts() {
   collected.clientHints = clientHints;
   collected.clientCandidates = clientCandidates;
   collected.references = references;
+  collected.loginUrls = [...loginUrls];
+  reviewLogins();
   addGroup(results, `INDICATORS · ${findings.filter((item) => !item.startsWith("Skipped")).length}`, secretRows);
   if (!findings.length) addGroup(results, "RESULT", ["No configured indicators found in the inspected scripts."]);
   const capNote = pending.data.scriptsTruncated || pending.omittedAssets
@@ -1319,7 +1366,7 @@ function exportFindings() {
 
 function exportPayload() {
   const results = {};
-  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "references", "storage", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
+  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "access", "dom", "logins", "redirects", "references", "storage", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
     if (collected[section] !== null) results[section] = collected[section];
   }
   if (byId("include-notes").checked && collected.note) results.note = collected.note;
@@ -1409,6 +1456,8 @@ await bindAction("cookies-button", "cookies-status", runCookieCheck);
 await bindAction("scripts-list-button", "scripts-status", listScripts);
 await bindAction("scripts-scan-button", "scripts-status", scanListedScripts);
 await bindAction("sourcemaps-button", "scripts-status", checkSourceMaps);
+await bindAction("login-button", "login-status", runLoginCheck);
+setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear });
 await bindAction("storage-button", "storage-status", runStorageCheck);
 await bindAction("archive-button", "archive-status", runArchiveLookup);
 await bindAction("technology-button", "technology-status", runTechnologyCheck);

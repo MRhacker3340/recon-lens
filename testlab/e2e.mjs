@@ -84,8 +84,10 @@ async function waitFor(id, done, ms) {
 const captured = {};
 const capture = async (step, ids) => {
   captured[step] = {};
+  await panel.evaluate(`document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = false; })`); // hidden text loses its line breaks
   for (const id of ids) captured[step][id] = await text(id);
   captured[step].__body = await panel.evaluate("document.body.innerText");
+  await panel.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').click()`);
 };
 
 // archive.org is slow: it gets its own tab and panel, and runs while the other checks go on
@@ -108,13 +110,14 @@ console.log("target:", await text("target-host"));
 await click("scan-button");
 console.log("scan:", await waitFor("scan-status", /Scan finished/, 90_000));
 const shotArg = process.argv.indexOf("--screenshot");
-if (shotArg > 0) {
+async function screenshot(file) {
   await panel.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 1100, deviceScaleFactor: 1, mobile: false });
   await sleep(300);
   const shot = await panel.send("Page.captureScreenshot", { format: "png" });
-  writeFileSync(process.argv[shotArg + 1], Buffer.from(shot.result.data, "base64"));
+  writeFileSync(file, Buffer.from(shot.result.data, "base64"));
   await panel.send("Emulation.clearDeviceMetricsOverride");
 }
+if (shotArg > 0) await screenshot(process.argv[shotArg + 1]);
 await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "storage-results", "annotations-results", "reflections-results"]);
 
 await panel.evaluate(`(() => { const s = document.getElementById("cors-url"); const o = document.createElement("option");
@@ -130,6 +133,38 @@ for (const [step, path] of [["secure", "/secure"], ["redirect", "/redirect"]]) {
   await waitFor("headers-status", /cookie-free GET|failed|granted/i, 20_000);
   await capture(step, ["headers-results", "target-host"]);
 }
+
+// two accounts: record as A, prove it refuses while still A, then test as B
+await panel.evaluate(`document.querySelector('[data-tab="tests"]').click()`);
+await labTab.send("Page.navigate", { url: `${LAB}/as/a` });
+await sleep(1200);
+await click("access-a-button");
+const recorded = await waitFor("access-status", /· 6 request/, 15_000);
+console.log("access:", recorded);
+await click("access-b-button");
+await sleep(300);
+await click("access-run-button");
+captured.access = { "same-account": await waitFor("access-status", /still account A|Done/, 10_000) };
+await labTab.send("Page.navigate", { url: `${LAB}/as/b` });
+await sleep(1200);
+if (shotArg > 0) await screenshot(process.argv[shotArg + 1].replace(".png", "-access.png"));
+await click("access-run-button");
+console.log("access:", await waitFor("access-status", /Done/, 30_000));
+await capture("access2", ["access-results", "findings"]);
+captured.access = { ...captured.access2, ...captured.access };
+if (shotArg > 0) await screenshot(process.argv[shotArg + 1].replace(".png", "-access2.png"));
+await click("access-stop-button");
+
+await labTab.send("Page.navigate", { url: `${LAB}/dom?name=labnamevalue&safe=labsafevalue&item=labitemvalue&term=lab term/value` });
+await sleep(1200);
+await click("inventory-button");
+await waitFor("inventory-status", /extracted/, 10_000);
+await click("dom-button");
+await waitFor("dom-status", /Watched|failed|granted/, 15_000);
+await capture("dom", ["dom-results", "findings"]);
+const domQuiet = !/\?safe|\?term is put/.test(captured.dom.findings) && (captured.dom.findings.match(/Message listener without/g) || []).length === 1;
+const hooksGone = (await panel.evaluate("chrome.scripting.getRegisteredContentScripts().then((l) => l.length)")) === 0;
+const logoutNotSent = !/idor\/logout/.test(captured.access["access-results"]);
 
 // single-page navigation keeps the results; leaving the site and coming back restores them
 await labTab.send("Page.navigate", { url: `${LAB}/shop?id=1` });
@@ -152,7 +187,7 @@ console.log("archive:", captured.archive["archive-status"].slice(0, 120));
 // 3. compare
 const { expect, forbidden } = await (await fetch(`${LAB}/expected.json`)).json();
 let failures = 0;
-for (const [ok, what] of [[keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
+for (const [ok, what] of [[domQuiet, "safe DOM uses are not reported"], [hooksGone, "page watchers are removed afterwards"], [logoutNotSent, "logout link was not repeated"], [keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
 }

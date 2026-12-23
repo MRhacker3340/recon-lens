@@ -74,7 +74,7 @@ function response({ status = 200, headers = [], type = "basic", body = null, jso
 
 const ids = [
   "inventory-button", "inventory-status", "inventory-results", "sourcemaps-button",
-  "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
+  "access-a-button", "access-b-button", "access-run-button", "access-stop-button", "access-status", "access-results", "access-list", "access-scope", "dom-button", "dom-status", "dom-results", "login-button", "login-url", "login-status", "login-results", "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
   "export-findings-button", "findings-export-status",
   "tabs-access", "tabs-access-button", "target-host", "version",
   "headers-button", "headers-status", "headers-results",
@@ -131,6 +131,7 @@ globalThis.browser = {
     getURL() { return "chrome-extension://test-extension-id/"; },
   },
   tabs: {
+    async reload() {},
     async get() {
       return { id: 7, url: "https://example.test/page?token=private" };
     },
@@ -150,6 +151,9 @@ globalThis.browser = {
     },
   },
   scripting: {
+    async getRegisteredContentScripts() { return []; },
+    async registerContentScripts() {},
+    async unregisterContentScripts() {},
     async executeScript() {
       events.push("scripting.executeScript");
       return [{ result: scriptResult }];
