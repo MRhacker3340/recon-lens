@@ -29,12 +29,12 @@ import {
   analyzeLoginUrl,
   findLoginUrls,
   isRedirectParameter,
-  sanitizeExportText,
+  maskSecrets,
 } from "./analyze.js";
 import { setupTests } from "./access-ui.js";
 import { setupProbes } from "./probe-ui.js";
 import { parsePolicies } from "./csp.js";
-import { findLibraries, GLOBAL_PATHS, librariesFromGlobals } from "./libs.js";
+import { findLibraries, GLOBAL_PATHS, librariesFromGlobals, mergeLibrary } from "./libs.js";
 import { findSupabase, mergeSupabase, supabaseTarget } from "./probe.js";
 import { findServerActions, nextRoutes, parseSourceMap, searchSources } from "./sources.js";
 
@@ -159,7 +159,8 @@ async function onSiteChanged(previousKey) {
       collected: { ...collected },
       rawValues,
       scriptReport,
-      results: results.map((node) => [...node.children]),
+      // rows of the source viewer hold the original files, so they are not kept
+      results: results.map((node) => (node.id === "source-results" ? [] : [...node.children])),
       statuses: statuses.map((node) => [node.textContent, node.className]),
     });
     if (savedSites.size > MAX_SAVED_SITES) savedSites.delete(savedSites.keys().next().value);
@@ -743,24 +744,23 @@ async function runInventory() {
 }
 
 async function readLimitedResponse(response, maxBytes = MAX_SCRIPT_BYTES) {
-  const length = Number(response.headers.get("content-length"));
-  if (Number.isFinite(length) && length > maxBytes) {
-    throw new Error(`${maxBytes === MAX_SCRIPT_BYTES ? "Script" : "File"} exceeds the ${Math.round(maxBytes / 1e6)} MB size limit.`);
-  }
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks = [];
   let total = 0;
+  const declared = Number(response.headers.get("content-length")) || 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error(`${maxBytes === MAX_SCRIPT_BYTES ? "Script" : "File"} exceeds the ${Math.round(maxBytes / 1e6)} MB size limit.`);
-      }
       chunks.push(value);
+      total += value.byteLength;
+      if (Math.max(total, declared) > maxBytes) {
+        await reader.cancel();
+        const error = new Error(`${maxBytes === MAX_SCRIPT_BYTES ? "Script" : "File"} exceeds the ${Math.round(maxBytes / 1e6)} MB size limit.`);
+        error.start = new TextDecoder().decode(chunks[0].slice(0, 2048)); // enough to tell what it was
+        throw error;
+      }
     }
   } finally {
     reader.releaseLock();
@@ -854,15 +854,13 @@ function newScriptReport(tabUrl) {
   return {
     tabUrl, secretRows: [], skipped: [], jwtFlags: [], indicators: [], endpoints: new Map(), operations: new Set(), sourceMaps: [], clientHints: [],
     clientCandidates: [], references: [], loginUrls: new Set(), libraries: new Map(), routes: new Set(), actions: new Map(),
-    supabase: { projects: [], keys: [], tables: [] }, keyByRaw: new Map(), truncatedFiles: 0, endpointListTruncated: false,
+    supabase: { projects: [], keys: [], tables: [] }, keyByRaw: new Map(), seen: new Set(), truncatedFiles: 0, endpointListTruncated: false,
   };
 }
 
 function addLibraries(report, libraries, place) {
   for (const lib of libraries) {
-    const id = `${lib.name}|${lib.version}`;
-    if (!report.libraries.has(id)) report.libraries.set(id, { ...lib, locations: [] });
-    const { locations } = report.libraries.get(id);
+    const locations = (mergeLibrary(report.libraries, lib).locations ||= []);
     if (locations.length < 10 && !locations.includes(place)) locations.push(place);
   }
 }
@@ -874,6 +872,8 @@ function inspectSource(report, source, sourceLabel, sourceUrl, { sourceMapHeader
   for (const indicator of found.matches) {
     const place = `${sourceLabel}:${indicator.line}:${indicator.column}`;
     const label = `${indicator.type} · ${indicator.confidence} confidence · ${indicator.masked} · ${place}`;
+    if (report.seen.has(label)) continue; // source maps can be rebuilt more than once
+    report.seen.add(label);
     const raw = indicator.raw;
     // The same value in the bundle and in the original file is one finding.
     const key = (raw && report.keyByRaw.get(raw)) || secretKey(indicator, place);
@@ -883,7 +883,7 @@ function inspectSource(report, source, sourceLabel, sourceUrl, { sourceMapHeader
     }
     if (indicator.type === "JWT-like token" && raw) {
       const decoded = decodeJwt(raw);
-      if (decoded) report.jwtFlags.push({ source: `${sourceLabel}:${indicator.line}`, flags: decoded.flags });
+      if (decoded) report.jwtFlags.push({ key, source: `${sourceLabel}:${indicator.line}`, flags: decoded.flags });
     }
     report.secretRows.push(raw ? {
       label,
@@ -1083,6 +1083,8 @@ async function scanListedScripts() {
   };
   await Promise.all(Array.from({ length: SCRIPT_FETCHES }, worker));
 
+  // The address alone often names library and version, so this also covers script sites that were not allowed.
+  for (const url of new Set(pending.data.scripts)) addLibraries(report, findLibraries(url), sanitizeUrl(url));
   await readGlobals(report);
   publishScriptReport(report);
   renderScriptReport(report);
@@ -1117,7 +1119,13 @@ async function checkSourceMaps() {
   originalFiles = [];
   const notes = [];
   let bytes = 0;
+  let sincePause = 0;
   for (const item of maps) {
+    if (bytes > MAX_ORIGINAL_BYTES) {
+      item.check ||= "not checked (60 MB of original code reached)";
+      continue;
+    }
+    item.problem = "";
     try {
       const response = await fetch(pageRequestUrl(item.url).href, {
         method: "GET",
@@ -1138,7 +1146,14 @@ async function checkSourceMaps() {
         continue;
       }
       item.check = "EXPOSED";
-      const { files, skipped, missing } = parseSourceMap(text);
+      let parsed;
+      try {
+        parsed = parseSourceMap(text);
+      } catch {
+        item.problem = "The file is there, but it could not be read as a source map. Download it and look by hand.";
+        continue;
+      }
+      const { files, skipped, missing } = parsed;
       item.files = files.length;
       const mapName = new URL(item.url).pathname.split("/").pop();
       for (const file of files) {
@@ -1146,11 +1161,19 @@ async function checkSourceMaps() {
         bytes += file.content.length;
         if (bytes > MAX_ORIGINAL_BYTES) break;
         originalFiles.push(file);
+        sincePause += file.content.length;
+        if (sincePause > 1_000_000) { // let the panel breathe
+          sincePause = 0;
+          await new Promise((resolve) => setTimeout(resolve));
+        }
         inspectSource(report, file.content, `${file.path} (${mapName})`, report.tabUrl, { original: true });
       }
       if (skipped || missing) notes.push(`${mapName}: ${skipped} third-party file(s) skipped${missing ? `, ${missing} file(s) have a name but no text` : ""}`);
     } catch (error) {
-      item.check ||= /size limit/.test(error?.message) ? "too large to read (over 25 MB)" : "request failed, redirected, or timed out";
+      if (isSourceMapBody(200, error?.start || "")) {
+        item.check = "EXPOSED";
+        item.problem = "It is too large to rebuild here (over 25 MB). Download it and search it by hand.";
+      } else item.check = error?.start ? "not exposed (a large file, but not a source map)" : "request failed, redirected, or timed out";
     }
   }
   if (bytes > MAX_ORIGINAL_BYTES) notes.push("Stopped at 60 MB of original code.");
@@ -1165,6 +1188,9 @@ async function checkSourceMaps() {
   setStatus("scripts-status", `Checked ${maps.length} source map(s): ${exposed} exposed, ${originalFiles.length} original file(s) rebuilt and checked.`, exposed ? "warn" : "good");
 }
 
+// The whole file is masked before anything is cut out of it, so half a key cannot slip through.
+const maskedText = (file) => (file.masked ??= maskSecrets(file.content));
+
 // Opens a file, or closes it again. Secrets are masked here too; use Reveal on the finding.
 function sourceRow(file, label, note = "", line = 1) {
   let shown = null;
@@ -1178,9 +1204,9 @@ function sourceRow(file, label, note = "", line = 1) {
         return;
       }
       const from = Math.max(0, line - 20);
-      const lines = file.content.split("\n");
+      const lines = maskedText(file).split("\n");
       shown = document.createElement("pre");
-      shown.textContent = `${from ? `… from line ${from + 1}\n` : ""}${sanitizeExportText(lines.slice(from, from + 400).join("\n").slice(0, 60_000))}${lines.length > from + 400 ? "\n… cut here" : ""}`;
+      shown.textContent = `${from ? `… from line ${from + 1}\n` : ""}${lines.slice(from, from + 400).join("\n").slice(0, 60_000)}${lines.length > from + 400 ? "\n… cut here" : ""}`;
       item.append(shown);
     },
   };
@@ -1194,22 +1220,28 @@ function searchOriginalFiles() {
     addGroup(results, `ORIGINAL FILES · ${originalFiles.length}`, originalFiles.map((file) => sourceRow(file, file.path)));
     return;
   }
-  const hits = searchSources(originalFiles, query);
+  const hits = searchSources(originalFiles, query, maskedText);
   addGroup(results, `FOUND · ${hits.length}${hits.length === 100 ? " (first 100)" : ""}`,
-    hits.length ? hits.map((hit) => sourceRow(hit.file, `${hit.file.path}:${hit.line}`, sanitizeExportText(hit.text), hit.line)) : ["Nothing found in the original files."]);
+    hits.length ? hits.map((hit) => sourceRow(hit.file, `${hit.file.path}:${hit.line}`, hit.text, hit.line)) : ["Nothing found in the original files."]);
 }
 
 const pageOf = (value) => { const url = pageRequestUrl(value); return url.origin + url.pathname; };
 
 // The policy that applies to a page: its header plus <meta> tags. Report-Only policies block nothing, so they are not read.
 async function readPolicies(response, tab) {
+  const page = pageOf(tab.url);
+  const answered = pageOf(response.url || tab.url);
+  if (!response.ok || answered !== page) {
+    collected.csp = { page, policies: null, why: response.ok ? `without a login this page sends you to ${new URL(answered).pathname}` : `the site answered the check with HTTP ${response.status}` };
+    return;
+  }
   let metas = [];
   try {
     const [answer] = await api.scripting.executeScript({ target: { tabId: tab.id }, func: () =>
       [...document.querySelectorAll('meta[http-equiv="content-security-policy" i]')].map((m) => m.content).slice(0, 10) });
     if (Array.isArray(answer?.result)) metas = answer.result.filter((m) => typeof m === "string");
   } catch { /* header only */ }
-  collected.csp = { page: pageOf(response.url || tab.url), policies: parsePolicies(response.headers.get("content-security-policy"), metas) };
+  collected.csp = { page, policies: parsePolicies(response.headers.get("content-security-policy"), metas) };
 }
 
 async function fetchPolicies(tab) {
@@ -1729,6 +1761,7 @@ function renderFindings() {
     tile.addEventListener("click", () => {
       severityFilter = severityFilter === sev ? "" : sev;
       renderFindings();
+      byId("severity-counts").children[["high", "medium", "low", "info"].indexOf(sev)].focus(); // the tiles were rebuilt
     });
     return tile;
   }));

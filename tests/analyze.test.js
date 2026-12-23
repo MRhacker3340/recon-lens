@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  maskSecrets,
   auditSecurityHeaders,
   archiveHostSearchUrl,
   buildFindings,
@@ -544,4 +545,13 @@ test("exports keep our own wording and flags, and still redact secrets", () => {
   assert.equal(sanitizeExportData(finding).title, "Cookie sessionid · Session-like cookie lacks HttpOnly");
   assert.deepEqual(sanitizeExportData({ session: true, secure: false }), { session: true, secure: false });
   assert.equal(sanitizeExportData("password: hunter2"), "password: [REDACTED]");
+});
+
+test("the code viewer masks keys but leaves ordinary code readable, with the same line numbers", () => {
+  const key = `${"glpat"}-viewerCanary1234567890`;
+  const code = `const session = await getSession(req);\ntype A = { token: string };\nconst pem = \`-----BEGIN PRIVATE KEY-----\nabc\ndef\n-----END PRIVATE KEY-----\`;\nx("${key}"); password = "hunter2hunter2";`;
+  const masked = maskSecrets(code);
+  assert.match(masked, /const session = await getSession\(req\);\ntype A = \{ token: string \};/);
+  assert.doesNotMatch(masked, /viewerCanary|hunter2|\nabc/);
+  assert.equal(masked.split("\n").length, code.split("\n").length);
 });

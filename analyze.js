@@ -103,7 +103,13 @@ const SENSITIVE_HEADER_NAMES = new Set([
   "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-csrf-token",
 ]);
 
-export function sanitizeExportText(value) {
+// For reading code: hides keys only, not every word after "session" or "token". Keeps the line numbers.
+export function maskSecrets(source) {
+  const text = source.replace(/-----BEGIN [^\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\r\n]*PRIVATE KEY-----|$)/g, (block) => `[HIDDEN PRIVATE KEY]${"\n".repeat(block.split("\n").length - 1)}`);
+  return SECRET_SIGNATURES.reduce((out, { pattern }) => out.replace(pattern, (match, value) => (typeof value === "string" ? match.replace(value, () => "[HIDDEN]") : "[HIDDEN]")), text);
+}
+
+function sanitizeExportText(value) {
   let text = String(value).replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
     const trailing = match.match(/[),.;!?]+$/)?.[0] || "";
     const url = trailing ? match.slice(0, -trailing.length) : match;
@@ -886,8 +892,8 @@ export function buildFindings(c) {
   }
   for (const ind of c.indicators || []) addSecret(ind, "JavaScript", `${ind.source}:${ind.line}:${ind.column}`);
   for (const jwt of c.jwtFlags || []) {
-    if (jwt.flags.includes("alg-none")) add("high", "JavaScript", "JWT with alg:none embedded in page/script", jwt.source, "Candidate: check whether the server accepts unsigned tokens (confirm in Burp).");
-    if (jwt.flags.includes("supabase-service-role")) add("high", "JavaScript", "Supabase service_role key in client code", jwt.source, "This key bypasses row-level security. Confirm with one harmless read, then report.");
+    if (jwt.flags.includes("alg-none")) add("high", "JavaScript", "JWT with alg:none embedded in page/script", "", "Candidate: check whether the server accepts unsigned tokens (confirm in Burp).", { key: `jwt-none|${jwt.key || jwt.source}`, location: jwt.source });
+    if (jwt.flags.includes("supabase-service-role")) add("high", "JavaScript", "Supabase service_role key in client code", "", "This key bypasses row-level security. Confirm with one harmless read, then report.", { key: `jwt-admin|${jwt.key || jwt.source}`, location: jwt.source });
   }
   for (const row of c.access || []) {
     if (row.verdict === "open") add(row.severity, "Access", "Account B can read account A's data", `${row.url} · ${row.detail}`, row.unproven ? "Weak: the test could not confirm that the account changed. Repeat it with a page that differs per user." : "Candidate IDOR: confirm by hand that this data is private to A.");
@@ -911,7 +917,7 @@ export function buildFindings(c) {
     else add("info", "Storage", `Sensitive-looking value in ${item.area}`, item.name, "Readable by any script on the page, so an XSS could steal it.");
   }
   for (const m of c.sourceMaps || []) {
-    if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, m.files ? `${m.files} original file(s) were rebuilt and checked. Search them in the Code tab.` : "It holds no original source text, only file names.");
+    if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, m.problem || (m.files ? `${m.files} original file(s) were rebuilt and checked. Search them in the Code tab.` : "It holds no original source text, only file names."));
   }
   for (const candidate of c.dom ? [] : c.clientCandidates || []) {
     add("low", "JavaScript", "Message listener without a nearby origin-check reference (candidate)",

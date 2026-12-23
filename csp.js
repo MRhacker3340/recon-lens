@@ -28,6 +28,7 @@ function inlineAllowed(policy, directive) {
 // kind: "attr" (event handler, what innerHTML needs), "element" (<script> written into the page), "eval", "url" (javascript: link)
 export function cspVerdict(csp, page, kind, sink = false) {
   if (!csp || !page || csp.page !== page) return { state: "unknown", text: "CSP not checked for this page: run Audit headers here to see whether a script could run." };
+  if (!csp.policies) return { state: "unknown", text: `CSP unknown: ${csp.why}. Look at the page's own response in DevTools.` };
   if (!csp.policies.length) return { state: "runs", text: "CSP: none, so an injected script would run." };
   if (sink && csp.policies.some((p) => p["require-trusted-types-for"]?.some((v) => v.toLowerCase() === "'script'"))) {
     return { state: "blocked", text: "CSP: Trusted Types is on, so plain text cannot reach this code unless a policy lets it through. Look for a weak policy." };

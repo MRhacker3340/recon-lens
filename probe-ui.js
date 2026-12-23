@@ -55,7 +55,7 @@ export function setupProbes({ api, byId, bindAction, activeTab, collected, setSt
     const results = byId("chars-results");
     clear(results);
     addGroup(results, `RESULTS · ${rows.length}`, rows.flatMap((row) => (row.hits.length
-      ? row.hits.map((hit) => `${hit.breaksOut ? "CAN BREAK OUT" : "ok"} · ${row.param} · ${hit.context} · ${TEST_CHARS.map((c) => `${c} ${hit.chars[c] || "?"}`).join("  ")}`)
+      ? row.hits.map((hit) => `${hit.breaksOut ? "CAN BREAK OUT" : hit.note ? "CHECK BY HAND" : "no break-out seen"} · ${row.param} · ${hit.context} · ${TEST_CHARS.map((c) => `${c} ${hit.chars[c] || "?"}`).join("  ")}${hit.note ? ` · ${hit.note}` : ""}`)
       : [`${row.param} · ${row.note}`])));
     const open = rows.filter((row) => row.hits.some((hit) => hit.breaksOut)).length;
     const skipped = all.length - names.length;
@@ -91,8 +91,13 @@ export function setupProbes({ api, byId, bindAction, activeTab, collected, setSt
     setStatus("supabase-status", `Checked ${rows.length} table(s) without login; no rows were downloaded. ${open} show rows.`, open ? "warn" : "good");
   }
 
+  let allowedFor = "";
   function refresh() {
     const found = collected.supabase;
+    // The tick is a promise about one project on one site.
+    const now = `${collected.pageUrl ? new URL(collected.pageUrl).origin : ""}|${found?.projects.join() || ""}`;
+    if (now !== allowedFor) byId("supabase-allowed").checked = false;
+    allowedFor = now;
     byId("supabase-info").textContent = !found ? "Nothing found yet. Scan page looks for a Supabase project in the site's code."
       : !found.publicKeyFound ? `Found ${found.projects.join(", ")}, but no public key for it, so it cannot be checked.`
         : `Found ${getSupabase()?.project || found.projects[0]} and ${found.tables.length} table name(s). This sends ${Math.min(found.tables.length, MAX_TABLES)} HEAD request(s) to it.`;

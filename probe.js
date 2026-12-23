@@ -14,34 +14,52 @@ function howItCameBack(char, text) {
   if (/^\\+['"]$/.test(text)) return "escaped";
   const code = char.charCodeAt(0);
   const hex = code.toString(16);
-  const encoded = new RegExp(`^(?:&(?:amp;)?(?:${NAMES[char]}|#0*${code}|#x0*${hex});|%(?:25)?${hex}|\\\\u00${hex}|\\\\x${hex})$`, "i");
-  return encoded.test(text) ? "encoded" : "changed";
+  if (new RegExp(`^&(?:${NAMES[char]}|#0*${code}|#x0*${hex});$`, "i").test(text)) return "encoded";
+  // %27, \\u0027 and &amp;#39; do not turn back into the character inside HTML
+  if (new RegExp(`^(?:&amp;(?:${NAMES[char]}|#0*${code}|#x0*${hex});|%(?:25)?${hex}|\\\\u00${hex}|\\\\x${hex})$`, "i").test(text)) return "escaped";
+  return "changed";
 }
+
+function openQuote(code) {
+  let quote = "";
+  for (let i = 0; i < code.length; i += 1) {
+    if (code[i] === "\\") i += 1;
+    else if (quote ? code[i] === quote : /["'`]/.test(code[i])) quote = quote ? "" : code[i];
+  }
+  return quote;
+}
+const decodeQuotes = (text) => text.replace(/&(?:quot|#0*34|#x0*22);/gi, '"').replace(/&(?:apos|#0*39|#x0*27);/gi, "'");
+const TEMPLATE_NOTE = "inside a template string: not judged, try ${1+1} by hand";
 
 // Where in the HTML the value lands, and which characters would break out of there.
 export function htmlContext(before) {
+  const place = (name, breaks, more = {}) => ({ name, breaks, decoded: [], note: "", ...more });
   const script = before.toLowerCase().lastIndexOf("<script");
   if (script >= 0 && !/<\/script/i.test(before.slice(script)) && before.indexOf(">", script) > 0) {
-    const line = before.slice(before.lastIndexOf("\n") + 1).slice(-2000);
-    let quote = "";
-    for (let i = 0; i < line.length; i += 1) {
-      if (line[i] === "\\") i += 1;
-      else if (quote ? line[i] === quote : /["'`]/.test(line[i])) quote = quote ? "" : line[i];
-    }
-    return { name: quote ? `script text in ${quote}` : "script code", breaks: quote === "`" ? [] : quote ? [quote] : ["any"], orBoth: ["<", ">"] };
+    const quote = openQuote(before.slice(before.lastIndexOf("\n") + 1).slice(-2000));
+    return place(quote ? `script text in ${quote}` : "script code", quote === "`" ? [] : quote ? [quote] : ["any"], { orBoth: ["<", ">"], note: quote === "`" ? TEMPLATE_NOTE : "" });
   }
-  if (before.lastIndexOf("<!--") > before.lastIndexOf("-->")) return { name: "HTML comment", breaks: [">"] };
+  if (before.lastIndexOf("<!--") > before.lastIndexOf("-->")) return place("HTML comment", [">"]);
   const open = before.lastIndexOf("<");
   const tag = before.slice(open);
-  if (open >= 0 && /^<[a-z]/i.test(tag)) {
-    let quote = "";
-    for (const c of tag) {
-      if (quote ? c === quote : /["']/.test(c)) quote = quote ? "" : c;
-      else if (!quote && c === ">") return { name: "page text", breaks: ["<"] };
-    }
-    return quote ? { name: `attribute in ${quote}`, breaks: [quote] } : { name: "attribute without quotes", breaks: ["any"] };
+  if (open < 0 || !/^<[a-z]/i.test(tag)) return place("page text", ["<"]);
+  let quote = "";
+  let start = 0;
+  for (const [i, c] of [...tag].entries()) {
+    if (quote ? c === quote : /["']/.test(c)) { quote = quote ? "" : c; start = i; }
+    else if (!quote && c === ">") return place("page text", ["<"]);
   }
-  return { name: "page text", breaks: ["<"] };
+  if (!quote) return place("attribute without quotes", ["any"]);
+  const attribute = tag.slice(0, start).match(/([\w:@.-]+)\s*=\s*$/)?.[1].toLowerCase() || "attribute";
+  const value = tag.slice(start + 1);
+  if (/^on/.test(attribute)) {
+    // The browser decodes &#39; before it runs the handler, so an encoded quote ends the string as well.
+    const inner = openQuote(decodeQuotes(value));
+    if (!inner) return place(`${attribute} code`, ["any"]);
+    return place(`${attribute} code in ${inner}`, inner === "`" ? [quote] : [quote, inner], { decoded: inner === "`" ? [] : [inner], note: inner === "`" ? TEMPLATE_NOTE : "" });
+  }
+  const url = /^(?:href|src|action|formaction|data|xlink:href)$/.test(attribute) && !value.trim();
+  return place(`${attribute} in ${quote}`, [quote], { note: url ? "the value is the whole address: check javascript: by hand" : "" });
 }
 
 export function analyzeSurvival(body, probe) {
@@ -58,11 +76,11 @@ export function analyzeSurvival(body, probe) {
       chars[char] = howItCameBack(char, body.slice(start, next));
       from = next;
     }
-    if (!complete) { hits.push({ context: "cut short", chars, breaksOut: false }); continue; }
+    if (!complete) { hits.push({ context: "cut short", chars, breaksOut: false, note: "only part of the value came back" }); continue; }
     const context = htmlContext(body.slice(0, at));
     const raw = (c) => chars[c] === "raw";
-    const breaksOut = context.breaks.some((c) => c === "any" || raw(c)) || Boolean(context.orBoth?.every(raw));
-    hits.push({ context: context.name, chars, breaksOut });
+    const breaksOut = context.breaks.some((c) => c === "any" || raw(c)) || context.decoded.some((c) => chars[c] === "encoded") || Boolean(context.orBoth?.every(raw));
+    hits.push({ context: context.name, chars, breaksOut, note: context.note });
   }
   return [...new Map(hits.map((hit) => [JSON.stringify(hit), hit])).values()].sort((a, b) => b.breaksOut - a.breaksOut);
 }

@@ -52,6 +52,15 @@ function result(lib, rawVersion) {
   return vulns.length ? { name: lib.name, version, vulns } : null;
 }
 
+// Several list entries can share a name (jQuery UI and its dialog, tooltip…): keep the advisories of all of them.
+export function mergeLibrary(into, hit) {
+  const id = `${hit.name}|${hit.version}`;
+  const known = into.get(id);
+  if (!known) into.set(id, { ...hit, vulns: [...hit.vulns] });
+  else for (const v of hit.vulns) if (!known.vulns.some((k) => k.id === v.id && k.summary === v.summary)) known.vulns.push(v);
+  return into.get(id);
+}
+
 export function findLibraries(url, source = "") {
   let path = "";
   try { path = new URL(url).pathname; } catch { /* inline script */ }
@@ -59,7 +68,7 @@ export function findLibraries(url, source = "") {
   const found = new Map();
   const add = (lib, version) => {
     const hit = version && result(lib, version);
-    if (hit) found.set(`${hit.name}|${hit.version}`, hit);
+    if (hit) mergeLibrary(found, hit);
   };
   for (const rule of RULES) {
     if (path) {

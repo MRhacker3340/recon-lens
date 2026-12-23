@@ -80,7 +80,7 @@ test("character test: raw, encoded, escaped, removed, and only the ones that mat
   const probe = makeProbe("ab12");
   const only = (html) => analyzeSurvival(html, probe);
   const encode = (v) => v.replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&#34;").replaceAll("'", "&#x27;");
-  assert.deepEqual(only(`<p>${probe.value}</p>`), [{ context: "page text", chars: { "'": "raw", '"': "raw", "<": "raw", ">": "raw" }, breaksOut: true }]);
+  assert.deepEqual(only(`<p>${probe.value}</p>`), [{ context: "page text", chars: { "'": "raw", '"': "raw", "<": "raw", ">": "raw" }, breaksOut: true, note: "" }]);
   assert.equal(only(`<p>${encode(probe.value)}</p>`)[0].breaksOut, false);
   assert.equal(only(`<p>${encode(probe.value)}</p>`)[0].chars["'"], "encoded");
   const quotesRaw = probe.value.replaceAll("<", "").replaceAll(">", "");
@@ -92,7 +92,7 @@ test("character test: raw, encoded, escaped, removed, and only the ones that mat
   assert.equal(only(`<script>var a = "${quotesRaw}";</script>`)[0].breaksOut, true);
   assert.equal(only("<p>nothing</p>").length, 0);
   assert.equal(only(`<p>${probe.value.slice(0, 12)}…</p>`)[0].context, "cut short");
-  assert.equal(htmlContext('<a title="a > b" href="').name, 'attribute in "');
+  assert.equal(htmlContext('<a title="a > b" href="').name, 'href in "');
 });
 
 test("Supabase: only browser keys, only for their own project; admin keys are never used", () => {
@@ -113,4 +113,27 @@ test("Supabase: only browser keys, only for their own project; admin keys are ne
   assert.equal(supabaseTarget(findSupabase(`"${url}" "https://zzzzzzzzzzzzzzzzzzzz.supabase.co" "${publishable}"`)), null, "unclear which project");
   assert.deepEqual([[200, "0-0/*"], [206, "0-0/12"], [200, "*/*"], [200, null], [401, null], [404, null], [500, null]].map(([s, r]) => classifyTable(s, r).verdict),
     ["open", "open", "none", "unknown", "refused", "missing", "unknown"]);
+});
+
+test("character test: event handlers decode entities, URL attributes and template text are not called safe", () => {
+  const probe = makeProbe("cd34");
+  const first = (html) => analyzeSurvival(html, probe)[0];
+  const apos = (to) => probe.value.replaceAll("'", to).replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const handler = (value) => first(`<a onmouseover="track('${value}')">`);
+  assert.equal(handler(apos("'")).breaksOut, true, "raw");
+  assert.equal(handler(apos("&#x27;")).breaksOut, true, "the browser decodes it before running the handler");
+  assert.equal(handler(apos("\\'")).breaksOut, false, "escaped for JavaScript");
+  assert.equal(handler(apos("&amp;#39;")).breaksOut, false, "encoded twice stays text");
+  assert.match(first(`<a href="${apos("&#39;")}">`).note, /javascript:/);
+  assert.equal(first(`<a href="/x?q=${apos("&#39;")}">`).note, "");
+  assert.match(first(`<script>a = \`${apos("&#39;")}\`</script>`).note, /not judged/);
+});
+
+test("libraries: advisories of components with the same name are kept together", () => {
+  const banner = "/*! jQuery UI - v1.8.0\n* http://jqueryui.com\n* Includes: jquery.ui.dialog.js, jquery.ui.tooltip.js, jquery.ui.autocomplete.js */";
+  const [all, ...rest] = findLibraries("", banner);
+  assert.equal(rest.length, 0);
+  const one = new Set(all.vulns.map((v) => `${v.id}|${v.summary}`));
+  assert.equal(one.size, all.vulns.length);
+  for (const part of [/altField/, /^Title cross-site/, /closeText/]) assert.ok(all.vulns.some((v) => part.test(v.summary)), String(part));
 });

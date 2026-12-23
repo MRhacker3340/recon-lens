@@ -410,7 +410,7 @@ test("header audit sends one GET, follows redirects, and renders graded values +
       url: "https://example.test/en/page", redirected: true };
   };
   await click("headers-button");
-  assert.deepEqual(events, ["permissions.request", "fetch:GET", "scripting.executeScript"]);
+  assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
   const rendered = findAll(elements.get("headers-results"), () => true).map((n) => String(n.textContent)).join("\n");
   assert.match(rendered, /redirected to https:\/\/example\.test\/en\/page/);
   assert.match(rendered, /Content-Security-Policy · weak · 'unsafe-inline' in script-src/);
@@ -691,7 +691,7 @@ test("source maps: the original code is scanned, one card per value, masked in t
   assert.match(textOf("source-results"), /src\/config\.ts:2/);
   const file = findAll(elements.get("source-results"), (n) => n.textContent === "src/config.ts:2")[0];
   await file.listeners.get("click")();
-  assert.match(textOf("source-results"), /REDACTED/);
+  assert.match(textOf("source-results"), /HIDDEN/);
   for (const id of ["source-results", "scripts-results", "findings"]) assert.doesNotMatch(textOf(id), new RegExp(`${hidden}|${shared}`), id);
   let exported;
   const originalCreate = URL.createObjectURL;
@@ -741,4 +741,56 @@ test("character test: skips tokens, one request per name, says 'not tested' for 
   assert.match(textOf("chars-results"), /CAN BREAK OUT · q · page text/);
   assert.match(textOf("chars-results"), /waf · not tested: the site answered HTTP 403/);
   assert.match(textOf("findings"), /Parameter "q" can break out of page text/);
+});
+
+test("source maps: a huge one is still a finding, a broken one says so, and pressing twice adds nothing", async () => {
+  const names = ["huge", "broken", "good"];
+  scriptResult = { ...PAGE, inlineScripts: names.map((n) => `//# sourceMappingURL=https://cdn.example.test/${n}.js.map`) };
+  const good = { version: 3, sources: ["src/a.ts"], sourcesContent: [`k("${"glpat"}-pressedTwice1234567890")`] };
+  fetchHandler = async (url) => {
+    if (String(url).includes("huge")) return response({ headers: [["content-length", "90000000"]], body: new Blob(['{"version":3,"sources":["a"]']).stream() });
+    if (String(url).includes("broken")) return response({ body: new Blob(['{"version":3,"sources":[']).stream() });
+    return response({ body: new Blob([JSON.stringify(good)]).stream() });
+  };
+  await click("scripts-list-button");
+  await click("scripts-scan-button");
+  await click("sourcemaps-button");
+  const rows = () => textOf("scripts-results").match(/INDICATORS · \d+/)[0];
+  const before = rows();
+  assert.match(textOf("findings"), /huge\.js\.map[\s\S]*too large to rebuild/);
+  assert.match(textOf("findings"), /broken\.js\.map[\s\S]*could not be read/);
+  await click("sourcemaps-button");
+  assert.equal(rows(), before);
+});
+
+test("CSP: a firewall page or a login redirect gives 'unknown' with the reason, not 'none'", async () => {
+  scriptResult = { ...PAGE, hits: [{ param: "q", context: "attr:onclick", tag: "a", attr: "onclick", encoded: false }] };
+  await click("reflections-button");
+  fetchHandler = async () => response({ status: 403 });
+  await click("headers-button");
+  assert.match(textOf("findings"), /CSP unknown[^\n]*HTTP 403/);
+  fetchHandler = async () => ({ ...response(), url: "https://example.test/login", redirected: true });
+  await click("headers-button");
+  assert.match(textOf("findings"), /CSP unknown[^\n]*\/login/);
+  assert.doesNotMatch(textOf("findings"), /CSP: none/);
+});
+
+test("libraries on script sites that were not allowed are still recognised by address", async () => {
+  scriptResult = { ...PAGE, scripts: ["https://cdn.blocked.test/jquery-1.8.0.min.js"] };
+  fetchHandler = async () => { throw new Error("blocked"); };
+  await click("scripts-list-button");
+  await click("scripts-scan-button");
+  assert.match(textOf("findings"), /jquery 1\.8\.0: \d+ known issue/);
+});
+
+test("the Supabase permission tick does not carry over to another project", async () => {
+  const code = (ref) => `"https://${ref}.supabase.co" "${"sb_" + "publishable_"}aaaaaaaaaaaaaaaaaaaaaaaa";d.from("t1")`;
+  fetchHandler = async () => response();
+  for (const ref of ["aaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbb"]) {
+    scriptResult = { ...PAGE, inlineScripts: [code(ref)] };
+    await click("scripts-list-button");
+    await click("scripts-scan-button");
+    assert.equal(elements.get("supabase-allowed").checked, false, ref);
+    elements.get("supabase-allowed").checked = true;
+  }
 });

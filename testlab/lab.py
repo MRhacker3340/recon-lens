@@ -102,9 +102,10 @@ E2E_EXPECT = [
     ("next", "findings", r'Parameter "q" reflected in attr:onmouseover.*CSP: blocks inline script'),
     ("next", "scripts-results", r"/team/billing"),
     ("chars", "chars-results", r"CAN BREAK OUT · raw · page text"),
-    ("chars", "chars-results", r"ok · enc · page text · ' encoded"),
+    ("chars", "chars-results", r"CAN BREAK OUT · hand · onmouseover code in ' · ' encoded"),
+    ("chars", "chars-results", r"no break-out seen · enc · page text · ' encoded"),
     ("chars", "chars-results", r"waf · not tested: the site answered HTTP 403"),
-    ("chars", "chars-results", r'ok · js · script text in " · .*" escaped'),
+    ("chars", "chars-results", r'no break-out seen · js · script text in " · .*" escaped'),
     ("chars", "findings", r'MEDIUM\s+Parameter "raw" can break out of page text.*CSP: none'),
     ("cors", "findings", r"HIGH.*Arbitrary origin reflected with credentials"),
     ("secure", "headers-results", r"Clickjacking protection · present"),
@@ -203,7 +204,7 @@ class Site(BaseHTTPRequestHandler):
             if "<" in one("waf"):
                 return self.send(403, "<h1>Blocked</h1>")
             js = one("js").replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\u003c")
-            return self.send(200, page("Characters", f'<p>{one("raw")}</p><p>{html.escape(one("enc"))}</p><script>var js = "{js}";</script>'))
+            return self.send(200, page("Characters", f'<p>{one("raw")}</p><p>{html.escape(one("enc"))}</p><script>var js = "{js}";</script><a href="#" onmouseover="t(\'{html.escape(one("hand"))}\')">x</a>'))
         if path.startswith("/api/"):
             return self.api(path)
         if path == "/expected.json":

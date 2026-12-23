@@ -128,7 +128,7 @@ const sideDone = (async () => {
     for (const id of ids) captured[step][id] = await read(id);
   };
   await run("scan-button", "scan-status", /Scan finished/, ["findings", "scripts-results"], "next");
-  await tab.send("Page.navigate", { url: `${LAB}/chars?raw=one&enc=two&waf=three&js=four` });
+  await tab.send("Page.navigate", { url: `${LAB}/chars?raw=one&enc=two&waf=three&js=four&hand=five` });
   await sleep(1500);
   await run("chars-button", "chars-status", /^Sent|not granted|looks like/, ["chars-results", "chars-status", "findings"], "chars");
   return side.errors;

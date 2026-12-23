@@ -23,14 +23,18 @@ export function parseSourceMap(text) {
   return { files, skipped, missing };
 }
 
-export function searchSources(files, query, limit = 100) {
+// `show` returns the text that may be displayed (keys masked); it must keep the line numbers.
+export function searchSources(files, query, show = (file) => file.content, limit = 100) {
   const wanted = query.toLowerCase();
   const hits = [];
   for (const file of files) {
     if (!file.content.toLowerCase().includes(wanted)) continue;
-    for (const [i, line] of file.content.split("\n").entries()) {
-      const at = line.toLowerCase().indexOf(wanted);
-      if (at < 0) continue;
+    let shown;
+    for (const [i, raw] of file.content.split("\n").entries()) {
+      if (!raw.toLowerCase().includes(wanted)) continue;
+      shown ||= show(file).split("\n");
+      const line = shown[i] ?? "";
+      const at = Math.max(0, line.toLowerCase().indexOf(wanted));
       hits.push({ file, line: i + 1, text: line.trim().length <= 200 ? line.trim() : line.slice(Math.max(0, at - 80), at + 120) });
       if (hits.length >= limit) return hits;
     }
