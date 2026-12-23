@@ -82,9 +82,11 @@ async function waitFor(id, done, ms) {
   return text(id);
 }
 const captured = {};
+// innerText leaves out hidden panels and closed cards, and a leak check must not miss those
+const reveal = (p) => p.evaluate(`document.querySelectorAll(".tab-panel").forEach((x) => { x.hidden = false; }); document.querySelectorAll("details").forEach((x) => { x.open = true; })`);
 const capture = async (step, ids) => {
   captured[step] = {};
-  await panel.evaluate(`document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = false; })`); // hidden text loses its line breaks
+  await reveal(panel);
   for (const id of ids) captured[step][id] = await text(id);
   captured[step].__body = await panel.evaluate("document.body.innerText");
   await panel.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').click()`);
@@ -103,28 +105,57 @@ const archiveDone = (async () => {
   for (const end = Date.now() + 65_000; Date.now() < end && !/returned|No archived|busy|did not answer|Could not reach|failed/.test(t); await sleep(500)) t = await read();
   return t;
 })();
+// opened now, because a new tab takes the focus and the main panel follows it
+const tab = await open(`${LAB}/next?q=labmarker`);
+await sleep(800);
+const nextTab = await archivePanel.evaluate(`chrome.tabs.query({}).then((t) => t.find((x) => x.url.includes("/next?")).id)`);
+const side = await open(`chrome-extension://${extId}/sidepanel.html?tab=${nextTab}`);
+const tools = await open(`chrome-extension://${extId}/panel.html`);
 await fetch(`http://127.0.0.1:${PORT}/json/list`).then((r) => r.json()).then((l) => fetch(`http://127.0.0.1:${PORT}/json/activate/${l.find((t) => t.url.includes("/shop?")).id}`));
 await sleep(500);
 
 console.log("target:", await text("target-host"));
 await click("scan-button");
 console.log("scan:", await waitFor("scan-status", /Scan finished/, 90_000));
+// new pages in their own tab with a pinned panel, in parallel with the rest
+const sideDone = (async () => {
+  const read = (id) => side.evaluate(`document.getElementById("${id}").innerText`);
+  const run = async (button, status, done, ids, step) => {
+    await side.evaluate(`document.getElementById("${button}").click()`);
+    for (const end = Date.now() + 45_000; Date.now() < end && !done.test(await side.evaluate(`document.getElementById("${status}").textContent`)); ) await sleep(300);
+    await reveal(side);
+    captured[step] = { __body: await side.evaluate("document.body.innerText") };
+    for (const id of ids) captured[step][id] = await read(id);
+  };
+  await run("scan-button", "scan-status", /Scan finished/, ["findings", "scripts-results"], "next");
+  await tab.send("Page.navigate", { url: `${LAB}/chars?raw=one&enc=two&waf=three&js=four` });
+  await sleep(1500);
+  await run("chars-button", "chars-status", /^Sent|not granted|looks like/, ["chars-results", "chars-status", "findings"], "chars");
+  return side.errors;
+})();
 const shotArg = process.argv.indexOf("--screenshot");
-async function screenshot(file) {
-  await panel.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 1100, deviceScaleFactor: 1, mobile: false });
+async function screenshot(file, panel_ = panel, width = 420) {
+  await panel_.send("Emulation.setDeviceMetricsOverride", { width, height: 1100, deviceScaleFactor: 1, mobile: false });
   await sleep(300);
-  const shot = await panel.send("Page.captureScreenshot", { format: "png" });
+  const shot = await panel_.send("Page.captureScreenshot", { format: "png" });
   writeFileSync(file, Buffer.from(shot.result.data, "base64"));
-  await panel.send("Emulation.clearDeviceMetricsOverride");
+  await panel_.send("Emulation.clearDeviceMetricsOverride");
 }
 if (shotArg > 0) {
   await screenshot(process.argv[shotArg + 1]);
-  await click("theme-button"); // light
-  await screenshot(process.argv[shotArg + 1].replace(".png", "-light.png"));
-  await click("theme-button"); // dark
-  await screenshot(process.argv[shotArg + 1].replace(".png", "-dark.png"));
+  // every tab in both themes: <file>-<theme>-<tab>.png
+  for (const theme of ["light", "dark"]) {
+    await click("theme-button");
+    for (const tab of ["overview", "recon", "js", "headers", "tests", "notes"]) {
+      await click(`tab-${tab}`);
+      await screenshot(process.argv[shotArg + 1].replace(".png", `-${theme}-${tab}.png`));
+    }
+    await click("tab-overview");
+  }
+  await click("theme-button");
+  await screenshot(process.argv[shotArg + 1].replace(".png", "-devtools.png"), tools);
 }
-await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "headers-results", "cookies-results", "storage-results", "annotations-results", "reflections-results"]);
+await capture("scan", ["findings", "inventory-status", "reflections-status", "technology-status", "inventory-results", "scripts-results", "source-results", "headers-results", "cookies-results", "storage-results", "annotations-results", "reflections-results"]);
 
 await panel.evaluate(`(() => { const s = document.getElementById("cors-url"); const o = document.createElement("option");
   o.value = "${LAB}/api/users/42"; o.textContent = o.value; s.append(o); s.value = o.value; })()`);
@@ -194,13 +225,22 @@ await labTab.send("Page.navigate", { url: `${LAB}/shop?id=1` });
 await sleep(1500);
 const restored = /user_id = 42/.test(await text("inventory-results"));
 
+// all six tabs must fit, also in a narrow panel
+let tabsFit = true;
+for (const width of [320, 360, 420]) {
+  await panel.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(150);
+  for (const name of ["overview", "recon", "js", "headers", "tests", "notes"]) tabsFit &&= await panel.evaluate(`document.getElementById("tab-${name}").click(), document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll(".tabs span")].every((x) => x.scrollWidth <= x.parentElement.clientWidth && x.getBoundingClientRect().right <= innerWidth)`);
+}
+await panel.send("Emulation.clearDeviceMetricsOverride");
+panel.errors.push(...await sideDone);
 captured.archive = { "archive-status": await archiveDone };
 console.log("archive:", captured.archive["archive-status"].slice(0, 120));
 
 // 3. compare
 const { expect, forbidden } = await (await fetch(`${LAB}/expected.json`)).json();
 let failures = 0;
-for (const [ok, what] of [[rotatedQuiet, "account A with a fresh token is not reported as high or medium"], [domQuiet, "safe DOM uses are not reported"], [hooksGone, "page watchers are removed afterwards"], [logoutNotSent, "logout link was not repeated"], [keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
+for (const [ok, what] of [[tabsFit, "nothing sticks out sideways on any tab at 320, 360 and 420 px"], [rotatedQuiet, "account A with a fresh token is not reported as high or medium"], [domQuiet, "safe DOM uses are not reported"], [hooksGone, "page watchers are removed afterwards"], [logoutNotSent, "logout link was not repeated"], [keptAfterRoute, "results survive a single-page navigation"], [emptyElsewhere, "another site starts empty"], [restored, "results come back when returning to the site"]]) {
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
 }

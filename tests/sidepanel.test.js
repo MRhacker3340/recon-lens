@@ -74,7 +74,7 @@ function response({ status = 200, headers = [], type = "basic", body = null, jso
 
 const ids = [
   "inventory-button", "inventory-status", "inventory-results", "sourcemaps-button",
-  "forget-button", "forget-status", "news", "access-a-button", "access-b-button", "access-run-button", "access-stop-button", "access-status", "access-results", "access-list", "access-scope", "dom-button", "dom-status", "dom-results", "login-button", "login-url", "login-status", "login-results", "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "hide-info", "copy-findings-button",
+  "forget-button", "forget-status", "news", "access-a-button", "access-b-button", "access-run-button", "access-stop-button", "access-status", "access-results", "access-list", "access-scope", "dom-button", "dom-status", "dom-results", "login-button", "login-url", "login-status", "login-results", "show-hidden", "hidden-count", "results-page", "storage-button", "storage-status", "storage-results", "scan-button", "scan-status", "severity-counts", "findings", "scan-progress", "hidden-row", "findings-tools", "findings-search", "source-search", "source-results", "chars-names", "chars-button", "chars-status", "chars-results", "supabase-info", "supabase-allowed", "supabase-button", "supabase-status", "supabase-results", "copy-findings-button",
   "export-findings-button", "findings-export-status",
   "tabs-access", "tabs-access-button", "target-host", "version",
   "headers-button", "headers-status", "headers-results",
@@ -316,7 +316,7 @@ test("script review lists sources first and requests host access before fetching
   assert.deepEqual(events, ["permissions.request", "scripting.executeScript"]);
   events.length = 0;
   await click("scripts-scan-button");
-  assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
+  assert.deepEqual(events, ["permissions.request", "fetch:GET", "scripting.executeScript"]);
 });
 
 test("cookie flags request optional permissions before reading metadata", async () => {
@@ -410,7 +410,7 @@ test("header audit sends one GET, follows redirects, and renders graded values +
       url: "https://example.test/en/page", redirected: true };
   };
   await click("headers-button");
-  assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
+  assert.deepEqual(events, ["permissions.request", "fetch:GET", "scripting.executeScript"]);
   const rendered = findAll(elements.get("headers-results"), () => true).map((n) => String(n.textContent)).join("\n");
   assert.match(rendered, /redirected to https:\/\/example\.test\/en\/page/);
   assert.match(rendered, /Content-Security-Policy · weak · 'unsafe-inline' in script-src/);
@@ -439,8 +439,8 @@ test("Scan page fills the Overview with severity-ordered findings", async () => 
   assert.match(rendered, /HTML comment \(todo/);
   assert.doesNotMatch(rendered, /\/\$/);
   assert.match(elements.get("scan-status").textContent, /Scan finished/);
-  const chips = elements.get("severity-counts").children.map((c) => c.textContent);
-  assert.deepEqual(chips.map((t) => t.split(" ")[1]), ["high", "medium", "low", "info"]);
+  const chips = elements.get("severity-counts").children.map((c) => c.children[1].textContent);
+  assert.deepEqual(chips, ["high", "medium", "low", "info"]);
 });
 
 test("archive permission request precedes the archive fetch", async () => {
@@ -529,7 +529,7 @@ test("Reveal shows the raw secret on click but exports stay masked; .map check a
   };
   await click("sourcemaps-button");
   assert.deepEqual(events, ["permissions.request", "fetch:GET"]);
-  assert.match(elements.get("scripts-status").textContent, /Checked 1 source-map/);
+  assert.match(elements.get("scripts-status").textContent, /Checked 1 source map/);
 });
 
 test("smoke: no button surfaces a JavaScript error (catches undeclared vars hidden by bindAction)", async () => {
@@ -668,4 +668,77 @@ test("a second scan shows only what is new; history holds no secret and can be f
   assert.equal(JSON.stringify(localStore).includes(canary), false);
   await click("forget-button");
   assert.equal(Object.keys(localStore).some((key) => key.startsWith("recon-lens-history:")), false);
+});
+
+const PAGE = { pageUrl: "https://example.test/page", title: "t", links: [], linksTruncated: false, forms: [], scripts: [], scriptsTruncated: false, inlineScripts: [], inlineScriptsTruncated: false,
+  entries: [], generators: [], markers: [], comments: [], metaNames: [], hits: [], commentCount: 0, todoCount: 0, fixmeCount: 0, urlMentionCount: 0 };
+const textOf = (id) => findAll(elements.get(id), () => true).map((n) => String(n.textContent)).join("\n");
+
+test("source maps: the original code is scanned, one card per value, masked in the viewer, never exported", async () => {
+  const shared = `${"ghp"}_sharedabcdefghijklmnopqrstuv123456`;
+  const hidden = `${"glpat"}-onlyInOriginalSource12345`;
+  scriptResult = { ...PAGE, inlineScripts: [`k("${shared}")\n//# sourceMappingURL=https://cdn.example.test/app.js.map`] };
+  const map = { version: 3, sources: ["src/config.ts", "node_modules/x/i.js"], sourcesContent: [`k("${shared}");\nconst gitlab = "${hidden}";\nfetch("/api/only-in-source");`, `const v = "${"glpat"}-vendorvendorvendorvendor"`] };
+  fetchHandler = async () => response({ body: new Blob([JSON.stringify(map)]).stream() });
+  await click("scripts-list-button");
+  await click("scripts-scan-button");
+  await click("sourcemaps-button");
+  const cards = (title) => findAll(elements.get("findings"), (n) => n.textContent === title).length;
+  assert.deepEqual([cards("GitHub token pattern"), cards("GitLab access token")], [1, 1]);
+  assert.match(textOf("scripts-results"), /api\/only-in-source/);
+  elements.get("source-search").value = "gitlab";
+  await elements.get("source-search").listeners.get("change")();
+  assert.match(textOf("source-results"), /src\/config\.ts:2/);
+  const file = findAll(elements.get("source-results"), (n) => n.textContent === "src/config.ts:2")[0];
+  await file.listeners.get("click")();
+  assert.match(textOf("source-results"), /REDACTED/);
+  for (const id of ["source-results", "scripts-results", "findings"]) assert.doesNotMatch(textOf(id), new RegExp(`${hidden}|${shared}`), id);
+  let exported;
+  const originalCreate = URL.createObjectURL;
+  URL.createObjectURL = (blob) => { exported = blob; return "blob:x"; };
+  await click("export-json-button");
+  URL.createObjectURL = originalCreate;
+  assert.doesNotMatch(await exported.text(), new RegExp(`${hidden}|only-in-source\"\\)`));
+  assert.equal(JSON.stringify(localStore).includes(hidden), false);
+  elements.get("source-search").value = "";
+});
+
+test("Supabase check: needs the tick, sends HEAD only to the site's own project, never the admin key", async () => {
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const ref = "abcdefghijklmnopqrst";
+  const jwt = (role) => `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ role, ref })}.c2lnbmF0dXJlLXRlc3Q`;
+  scriptResult = { ...PAGE, inlineScripts: [`c("https://${ref}.supabase.co","${jwt("service_role")}","${jwt("anon")}");d.from("orders");d.from("secrets")`] };
+  const sent = [];
+  fetchHandler = async (url, options) => {
+    sent.push([String(url), options]);
+    return response({ headers: [["content-range", String(url).includes("orders") ? "0-0/*" : "*/*"]] });
+  };
+  await click("scripts-list-button");
+  await click("scripts-scan-button");
+  elements.get("supabase-allowed").checked = false;
+  await click("supabase-button");
+  assert.equal(sent.length, 0);
+  elements.get("supabase-allowed").checked = true;
+  await click("supabase-button");
+  assert.deepEqual(sent.map(([url, o]) => [url, o.method, o.credentials]), ["orders", "secrets"].map((t) => [`https://${ref}.supabase.co/rest/v1/${t}?select=*&limit=1`, "HEAD", "omit"]));
+  assert.ok(sent.every(([, o]) => o.headers.apikey === jwt("anon") && !JSON.stringify(o.headers).includes(jwt("service_role"))));
+  assert.match(textOf("findings"), /Table "orders" shows rows without login/);
+  assert.doesNotMatch(textOf("findings"), /Table "secrets"/);
+});
+
+test("character test: skips tokens, one request per name, says 'not tested' for a firewall page", async () => {
+  const sent = [];
+  fetchHandler = async (url) => {
+    const params = new URL(url).searchParams;
+    sent.push([...params.keys()].join());
+    if (params.has("waf")) return response({ status: 403, headers: [["content-type", "text/html"]] });
+    return { ...response({ headers: [["content-type", "text/html"]], body: new Blob([`<p>${params.get("q") || ""}</p>`]).stream() }), url: "https://example.test/page" };
+  };
+  elements.get("chars-names").value = "q, waf, access_token";
+  await click("chars-button");
+  elements.get("chars-names").value = "";
+  assert.deepEqual(sent.filter(Boolean), ["q", "waf"]);
+  assert.match(textOf("chars-results"), /CAN BREAK OUT · q · page text/);
+  assert.match(textOf("chars-results"), /waf · not tested: the site answered HTTP 403/);
+  assert.match(textOf("findings"), /Parameter "q" can break out of page text/);
 });

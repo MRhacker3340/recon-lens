@@ -21,37 +21,33 @@
     </div>
 
     <nav class="tabs" role="tablist" aria-label="Recon Lens sections">
-      <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-controls="panel-overview" aria-selected="true" tabindex="0">Overview</button>
-      <button id="tab-recon" type="button" role="tab" data-tab="recon" aria-controls="panel-recon" aria-selected="false" tabindex="-1">Recon</button>
-      <button id="tab-js" type="button" role="tab" data-tab="js" aria-controls="panel-js" aria-selected="false" tabindex="-1">JavaScript</button>
-      <button id="tab-headers" type="button" role="tab" data-tab="headers" aria-controls="panel-headers" aria-selected="false" tabindex="-1">Headers</button>
-      <button id="tab-tests" type="button" role="tab" data-tab="tests" aria-controls="panel-tests" aria-selected="false" tabindex="-1">Tests</button>
-      <button id="tab-notes" type="button" role="tab" data-tab="notes" aria-controls="panel-notes" aria-selected="false" tabindex="-1">Notes &amp; Export</button>
+      <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-controls="panel-overview" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z"/></svg><span>Findings</span></button>
+      <button id="tab-recon" type="button" role="tab" data-tab="recon" aria-controls="panel-recon" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Recon</span></button>
+      <button id="tab-js" type="button" role="tab" data-tab="js" aria-controls="panel-js" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg><span>Code</span></button>
+      <button id="tab-headers" type="button" role="tab" data-tab="headers" aria-controls="panel-headers" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.500 7-9V6z"/><path d="m9 12 2 2 4-4"/></svg><span>Headers</span></button>
+      <button id="tab-tests" type="button" role="tab" data-tab="tests" aria-controls="panel-tests" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.500 15h9"/></svg><span>Tests</span></button>
+      <button id="tab-notes" type="button" role="tab" data-tab="notes" aria-controls="panel-notes" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/></svg><span>Notes</span></button>
     </nav>
 
     <main>
       <!-- OVERVIEW -->
       <section id="panel-overview" class="tab-panel" data-panel="overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
-        <h2 class="sr-only">Overview</h2>
-        <div class="scan-bar">
-          <button id="scan-button" type="button" class="primary">Scan page</button>
-          <span class="muted small">Page, headers, cookies, storage, technology, comments, reflections, scripts and source maps</span>
-        </div>
-        <p id="results-page" class="muted small"></p>
+        <h2 class="sr-only">Findings</h2>
+        <button id="scan-button" type="button" class="primary">Scan page</button>
+        <progress id="scan-progress" max="10" value="0" aria-label="Scan progress" hidden></progress>
         <p id="scan-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <p id="results-page" class="muted small"></p>
+        <div id="severity-counts" class="sev-counts" role="group" aria-label="Show one severity" hidden></div>
         <div id="news" class="results news"></div>
-        <div id="severity-counts" class="sev-counts"></div>
-        <div class="filter-row">
-          <label class="check-label"><input id="hide-info" type="checkbox"> Hide Info</label>
-          <label class="check-label"><input id="show-hidden" type="checkbox"> <span id="hidden-count">Show not useful (0)</span></label>
-          <button id="copy-findings-button" type="button" class="inline-button">Copy findings</button>
+        <div id="findings-tools" class="toolbar" hidden>
+          <input id="findings-search" type="search" placeholder="Search findings" aria-label="Search findings">
+          <button id="copy-findings-button" type="button" class="secondary-button">Copy</button>
+          <button id="export-findings-button" type="button" class="secondary-button" aria-label="Export findings as JSON">Export</button>
         </div>
-        <div class="filter-row">
-          <button id="export-findings-button" type="button" class="secondary-button">Export findings JSON</button>
-          <p id="findings-export-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
-        </div>
+        <label id="hidden-row" class="check-label" hidden><input id="show-hidden" type="checkbox"> <span id="hidden-count"></span></label>
+        <p id="findings-export-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
         <div id="findings" class="findings" role="region" aria-label="Findings">
-          <p class="empty">Press <b>Scan page</b> to analyse the current tab. Use only on authorized targets.</p>
+          <p class="empty">Open a page you are allowed to test, then press Scan page.</p>
         </div>
       </section>
 
@@ -88,15 +84,20 @@
       <section id="panel-js" class="tab-panel" data-panel="js" role="tabpanel" aria-labelledby="tab-js" tabindex="0" hidden>
         <h2 class="sr-only">JavaScript review</h2>
         <div class="card flat">
-          <div class="button-row">
+          <p class="muted small">Scan page does all three steps for the sites you already allowed. Use the buttons to allow other script sites.</p>
+          <div class="steps">
             <button id="scripts-list-button" type="button" aria-label="List current page scripts">1 · List scripts</button>
-            <button id="scripts-scan-button" type="button" class="secondary-button" disabled>2 · Grant access and scan listed scripts</button>
-            <button id="sourcemaps-button" type="button" class="secondary-button" disabled>3 · Check listed source maps</button>
+            <button id="scripts-scan-button" type="button" class="secondary-button" disabled>2 · Allow and scan</button>
+            <button id="sourcemaps-button" type="button" class="secondary-button" disabled>3 · Rebuild source</button>
           </div>
-          <p class="muted small">Review the listed script origins before choosing to scan. Matches are heuristic; secrets are masked and source maps are checked only on request.</p>
           <p id="scripts-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
-          <div id="scripts-results" class="results"></div>
         </div>
+        <details class="card" open>
+          <summary>Original source <span class="muted">from exposed source maps</span></summary>
+          <input id="source-search" type="search" placeholder="Search the original code, then press Enter" aria-label="Search the original source" disabled>
+          <div id="source-results" class="results"></div>
+        </details>
+        <div class="card flat"><div id="scripts-results" class="results"></div></div>
       </section>
 
       <!-- HEADERS & COOKIES -->
@@ -125,7 +126,39 @@
       <!-- TESTS -->
       <section id="panel-tests" class="tab-panel" data-panel="tests" role="tabpanel" aria-labelledby="tab-tests" tabindex="0" hidden>
         <h2 class="sr-only">Tests</h2>
-        <details class="card" open>
+        <h3 class="section-title">Only reads the page</h3>
+        <details class="card">
+          <summary>Parameter reflections <span class="muted">no requests</span></summary>
+          <button id="reflections-button" type="button">Check reflections</button>
+          <p id="reflections-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="reflections-results" class="results"></div>
+        </details>
+        <details class="card">
+          <summary>DOM XSS helper <span class="muted">reloads the page</span></summary>
+          <p class="muted small">Shows where values from the address reach page code or requests, and every message listener. Sends no payloads. Not covered: eval and javascript: addresses.</p>
+          <button id="dom-button" type="button">Reload and watch</button>
+          <p id="dom-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="dom-results" class="results"></div>
+        </details>
+        <details class="card">
+          <summary>Login &amp; redirect check <span class="muted">no requests</span></summary>
+          <label class="field-label" for="login-url">Paste a login link (optional: copy the address when the login page opens)</label>
+          <input id="login-url" type="url" autocomplete="off" placeholder="https://login.example.com/authorize?client_id=…">
+          <button id="login-button" type="button">Check login links</button>
+          <p id="login-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="login-results" class="results"></div>
+        </details>
+        <h3 class="section-title">Sends requests to the target</h3>
+        <details class="card">
+          <summary>Character test <span class="muted">which of ' " &lt; &gt; come back unchanged</span></summary>
+          <p class="muted small">Sends one logged-out GET per parameter with harmless marks around each character, and reads the server's answer. Pages behind a login and values added later by scripts are not covered.</p>
+          <label class="field-label" for="chars-names">Parameters (empty = all in the address)</label>
+          <input id="chars-names" type="text" autocomplete="off" spellcheck="false" placeholder="q, search, lang">
+          <button id="chars-button" type="button">Test characters</button>
+          <p id="chars-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="chars-results" class="results"></div>
+        </details>
+        <details class="card">
           <summary>Two-account access test <span class="muted">repeats A's reads as B</span></summary>
           <p class="muted small">Use two accounts you own. Only GET requests are repeated, about two a second, and only to the hosts below.</p>
           <label class="field-label" for="access-scope">Hosts you are allowed to test (one per line, *.example.com works)</label>
@@ -140,34 +173,22 @@
           <div id="access-results" class="results" data-keep></div>
           <div id="access-list" class="access-list"></div>
         </details>
-        <details class="card" open>
-          <summary>DOM XSS helper <span class="muted">reloads the page once</span></summary>
-          <p class="muted small">Shows where values from the address reach page code or requests, and every message listener. Sends no payloads. Not covered: eval and javascript: addresses.</p>
-          <button id="dom-button" type="button">Reload and watch</button>
-          <p id="dom-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
-          <div id="dom-results" class="results"></div>
-        </details>
-        <details class="card" open>
-          <summary>Login &amp; redirect check <span class="muted">no requests</span></summary>
-          <label class="field-label" for="login-url">Paste a login link (optional: copy the address when the login page opens)</label>
-          <input id="login-url" type="url" autocomplete="off" placeholder="https://login.example.com/authorize?client_id=…">
-          <button id="login-button" type="button">Check login links</button>
-          <p id="login-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
-          <div id="login-results" class="results"></div>
-        </details>
-        <details class="card" open>
-          <summary>Parameter reflections <span class="muted">no requests</span></summary>
-          <button id="reflections-button" type="button">Check reflections</button>
-          <p id="reflections-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
-          <div id="reflections-results" class="results"></div>
-        </details>
-        <details class="card" open>
+        <details class="card">
           <summary>CORS probe <span class="muted">OPTIONS + GET, no cookies</span></summary>
           <label class="field-label" for="cors-url">URL to check (endpoints appear after a JS scan)</label>
           <select id="cors-url" aria-label="URL to check for CORS"></select>
           <button id="cors-button" type="button">Probe CORS</button>
           <p id="cors-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
           <div id="cors-results" class="results"></div>
+        </details>
+        <details class="card">
+          <summary>Supabase tables <span class="muted">open without login?</span></summary>
+          <p id="supabase-info" class="muted small"></p>
+          <p class="muted small">Asks only whether a row is visible with the site's own public key. No rows are downloaded, and admin keys are never used.</p>
+          <label class="check-label"><input id="supabase-allowed" type="checkbox"> I am allowed to test this database</label>
+          <button id="supabase-button" type="button" disabled>Check tables</button>
+          <p id="supabase-status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+          <div id="supabase-results" class="results"></div>
         </details>
         <p class="muted small pad">Network capture lives in DevTools → <b>Recon Lens</b> tab (Record, then reload).</p>
       </section>

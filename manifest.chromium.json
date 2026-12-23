@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "minimum_chrome_version": "123",
   "name": "Recon Lens",
-  "version": "0.3.0",
-  "description": "Side-panel recon for authorized web pentesting: keys, API paths, two-account access test, DOM XSS helper, login, header and CORS checks.",
+  "version": "0.4.0",
+  "description": "Side-panel recon for authorized web pentesting: keys, original source, API paths, old libraries, access, XSS, login and CORS checks.",
   "permissions": [
     "activeTab",
     "scripting",

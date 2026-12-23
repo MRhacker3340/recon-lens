@@ -16,6 +16,8 @@ SITE_PORT, CDN_PORT = 8098, 8099
 FAKE_GH = "ghp_" + "Lab0FakeToken0For0Extension0Tests0" + "1234"
 FAKE_AWS = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
 FAKE_SLACK = "xo" + "xb-000000000000-" + "LabFakeSlackToken0Removed0Script"
+FAKE_GITLAB = "glpat" + "-LabOnlyInOriginalSource1"
+FAKE_VENDOR = "glpat" + "-LabVendorFileMustBeSkipped"
 FAKE_PASSWORD = "Sup3rS3cretLabPassw0rd!"
 
 
@@ -90,13 +92,27 @@ E2E_EXPECT = [
     ("dom", "findings", r"LOW\s+Login link without state"),
     ("dom", "findings", r"LOW\s+\?back reaches link href"),
     ("dom", "findings", r"\?next reaches page address"),
+    ("scan", "findings", r"HIGH\s+GitLab access token(?:(?!HIGH|MEDIUM).)*src/secret-admin\.ts \(app\.js\.map\):3:\d+"),
+    ("scan", "scripts-results", r"/api/internal/impersonate"),
+    ("scan", "source-results", r"src/secret-admin\.ts"),
+    ("dom", "findings", r"\?name reaches innerHTML(?:(?!MEDIUM|HIGH).)*CSP: does not stop inline script"),
+    ("next", "findings", r"jquery 1\.8\.0: \d+ known issue"),
+    ("next", "findings", r"page\(s\) in the site's own page list.*/admin/reports"),
+    ("next", "findings", r"server action\(s\) in the code.*deleteUser"),
+    ("next", "findings", r'Parameter "q" reflected in attr:onmouseover.*CSP: blocks inline script'),
+    ("next", "scripts-results", r"/team/billing"),
+    ("chars", "chars-results", r"CAN BREAK OUT · raw · page text"),
+    ("chars", "chars-results", r"ok · enc · page text · ' encoded"),
+    ("chars", "chars-results", r"waf · not tested: the site answered HTTP 403"),
+    ("chars", "chars-results", r'ok · js · script text in " · .*" escaped'),
+    ("chars", "findings", r'MEDIUM\s+Parameter "raw" can break out of page text.*CSP: none'),
     ("cors", "findings", r"HIGH.*Arbitrary origin reflected with credentials"),
     ("secure", "headers-results", r"Clickjacking protection · present"),
     ("redirect", "target-host", r"127\.0\.0\.1:8098/shop"),  # the tab follows the 302; the panel must follow too
     ("archive", "archive-status", r"No archived URLs|archive\.org returned|busy|did not answer|Could not reach"),
 ]
 # Text that must NEVER appear anywhere in the panel or export (raw secrets / cookie values).
-E2E_FORBIDDEN = ["lab-token-of-", "a-session-value", "1 Lab Street", FAKE_PASSWORD, FAKE_GH, FAKE_AWS, FAKE_SLACK, JWT_HS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
+E2E_FORBIDDEN = [FAKE_GITLAB, FAKE_VENDOR, "lab-token-of-", "a-session-value", "1 Lab Street", FAKE_PASSWORD, FAKE_GH, FAKE_AWS, FAKE_SLACK, JWT_HS, "lab-session-abc123", "lab-client-secret-0123456789", "csrf-lab-9f8e7d6c5b4a"]
 
 
 class Site(BaseHTTPRequestHandler):
@@ -179,6 +195,15 @@ class Site(BaseHTTPRequestHandler):
             return self.idor(path)
         if path == "/dom":
             return self.send(200, page("DOM page", DOM_PAGE), headers=[("Content-Security-Policy", "script-src 'unsafe-inline' 'self'; object-src 'none'")])
+        if path == "/next":
+            attr = html.escape((q.get("q") or [""])[0])
+            return self.send(200, page("Next page", NEXT_PAGE.replace("@Q@", attr).replace("@CDN@", self.cdn())), headers=[("Content-Security-Policy", f"script-src 'nonce-lab' {self.cdn()}")])
+        if path == "/chars":
+            one = lambda name: (q.get(name) or [""])[0]
+            if "<" in one("waf"):
+                return self.send(403, "<h1>Blocked</h1>")
+            js = one("js").replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\u003c")
+            return self.send(200, page("Characters", f'<p>{one("raw")}</p><p>{html.escape(one("enc"))}</p><script>var js = "{js}";</script>'))
         if path.startswith("/api/"):
             return self.api(path)
         if path == "/expected.json":
@@ -348,11 +373,13 @@ class Cdn(BaseHTTPRequestHandler):
             return self.send(200 if known else 401, json.dumps({"id": 1001, "owner": "a", "members": 3, "plan": "gold"} if known else {"error": "login"}), "application/json")
         if path == "/static/jquery-3.5.1.min.js":
             return self.send(200, "/*! jQuery v3.5.1 (lab stub) */ window.jQuery = window.$ = function(){ return {}; };", js)
+        if path == "/static/jquery-1.8.0.min.js":
+            return self.send(200, "/*! jQuery v1.8.0 (lab stub) */ window.jQuery = function(){}; jQuery.fn = { jquery: '1.8.0' };", js)
         if path == "/_next/static/chunks/app.js":
             return self.send(200, APP_JS, js)
         if path == "/_next/static/chunks/app.js.map":
-            return self.send(200, json.dumps({"version": 3, "file": "app.js", "sources": ["webpack://lab/src/secret-admin.ts"],
-                                              "sourcesContent": ["// internal admin routes\nexport const ADMIN = '/internal/admin';"], "mappings": "AAAA"}),
+            return self.send(200, json.dumps({"version": 3, "file": "app.js", "sources": ["webpack://lab/./src/secret-admin.ts", "webpack://lab/./node_modules/dep/index.js"],
+                                              "sourcesContent": [f"// internal admin routes\nexport const ADMIN = '/internal/admin';\nconst ci = '{FAKE_GITLAB}';\nfetch('/api/internal/impersonate');", f"const x = '{FAKE_VENDOR}';"], "mappings": "AAAA"}),
                              "application/json")
         if path == "/static/vendor.js":
             return self.send(200, "var vendor = 1;\n//# sourceMappingURL=vendor.js.map\n", js)
@@ -397,6 +424,11 @@ for (const p of ["/idor/public", "/idor/me", "/idor/safe/1001", "/idor/orders/10
 if (me === "a") fetch("/idor/logout");
 const x = new XMLHttpRequest(); x.open("GET", "/idor/bearer/1001"); x.setRequestHeader("Authorization", "Bearer lab-token-of-" + token); x.send();
 """
+NEXT_PAGE = """<h1>Next.js page</h1><a href="/x" onmouseover="track('@Q@')">hover</a><script src="@CDN@/static/jquery-1.8.0.min.js"></script><script nonce="lab">
+self.__BUILD_MANIFEST = { sortedPages: ["/", "/_app", "/admin/reports", "/users/[id]", "javascript:alert(1)"] };
+const chunks = ["static/chunks/app/(shop)/team/billing/page-1a2b3c.js"];
+function never(r0) { return (0, r0.createServerReference)("7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f", r0.callServer, void 0, r0.findSourceMapURL, "deleteUser"); }
+</script>"""
 DOM_PAGE = """<h1>DOM page</h1><div id="out"></div><div id="safe"></div><a id="link">continue</a><script>
 const q = new URLSearchParams(location.search);
 document.getElementById("out").innerHTML = "Hello " + q.get("name");

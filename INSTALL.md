@@ -3,9 +3,9 @@
 ![Recon Lens](recon-lens.png)
 
 Recon Lens is a side-panel browser extension for **authorized** web pentesting and bug bounty work. It does a findings-first scan of the current page:
-- JS secrets (masked), endpoints and source maps
+- JS secrets (masked), endpoints, old libraries, and original code from exposed source maps
 - a graded security-header audit and cookie flags
-- reflections and a CORS probe
+- XSS helpers (reflections, characters, DOM, CSP), a two-account access test, login, CORS and Supabase checks
 - the Wayback archive for the host
 - HTML comments and a DevTools network capture
 
@@ -39,15 +39,15 @@ If you see "Manifest file is missing", you selected the wrong folder. Select `ch
 
 1. Open the target page and click the toolbar icon. A panel opens on the right and stays open while you browse.
 2. If a bar at the top says *Allow the panel to follow the tab*, click **Allow** once.
-3. Press **Scan page** on the **Overview** tab and allow access to the site when asked. Findings appear by severity.
+3. Press **Scan page** on the **Findings** tab and allow access to the site when asked. Findings appear by severity.
    - **High / Medium** are candidates. Confirm them in Burp before reporting.
    - **Info** items (missing headers, versions) are usually out of scope on their own.
 4. The other tabs:
    - **Recon:** web archive, comments, technology.
-   - **JS:** list scripts, review their origins, then choose **Grant + scan** to inspect; `.map` checks are a separate action.
+   - **Code:** scripts, original source with search, API paths, old libraries. **List scripts** then **Allow and scan** adds script sites you have not allowed yet.
    - **Headers:** header audit, cookies.
-   - **Tests:** reflections, CORS.
-   - **Notes & Export:** local notes, full JSON/CSV export, and findings-only JSON export.
+   - **Tests:** the top group only reads the page; the bottom group sends requests to the target.
+   - **Notes:** local notes, full JSON/CSV export, and findings-only JSON export.
 5. Network capture: open DevTools (F12), go to the **Recon Lens** tab, click **Record**, then reload the page.
 
 ## Updating
@@ -66,5 +66,5 @@ Then open http://127.0.0.1:8098/. Every page lists what the extension should fin
 ## Privacy / safety
 
 - Inspection and network requests start only after you choose an action.
-- Requests from the extension never carry your cookies.
+- Requests from the extension never carry your cookies, except the two-account test, which has to send account B's login.
 - Revealed secrets are shown on screen only. They are never saved or exported.

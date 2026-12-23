@@ -29,8 +29,14 @@ import {
   analyzeLoginUrl,
   findLoginUrls,
   isRedirectParameter,
+  sanitizeExportText,
 } from "./analyze.js";
 import { setupTests } from "./access-ui.js";
+import { setupProbes } from "./probe-ui.js";
+import { parsePolicies } from "./csp.js";
+import { findLibraries, GLOBAL_PATHS, librariesFromGlobals } from "./libs.js";
+import { findSupabase, mergeSupabase, supabaseTarget } from "./probe.js";
+import { findServerActions, nextRoutes, parseSourceMap, searchSources } from "./sources.js";
 
 const api = globalThis.browser || globalThis.chrome;
 const MAX_SCRIPTS = 100;
@@ -58,6 +64,15 @@ const collected = {
   redirects: null,
   loginUrls: null,
   news: null,
+  csp: null,
+  reflections: null,
+  reflectionsPage: null,
+  libraries: null,
+  nextRoutes: null,
+  serverActions: null,
+  supabase: null,
+  supabaseResults: null,
+  survival: null,
   annotations: null,
   note: null,
 };
@@ -68,6 +83,11 @@ const pinnedTabId = Number(new URLSearchParams(location.search).get("tab")) || n
 let pendingScriptReview = null;
 // Unmasked secrets, by finding key. Memory only: never put these in `collected`, storage or an export.
 let rawValues = new Map();
+let scriptReport = null; // everything read from scripts so far, masked, plus the public Supabase key. Memory only
+let originalFiles = []; // source text rebuilt from source maps. Memory only, dropped when you leave the site
+let severityFilter = "";
+let probes = null;
+const toggledCards = new Map(); // finding id -> open or closed by hand
 let hiddenFindings = new Set();
 let running = 0; // actions in progress; the target must not change under them
 let missedRefresh = false;
@@ -138,6 +158,7 @@ async function onSiteChanged(previousKey) {
     savedSites.set(previousKey, {
       collected: { ...collected },
       rawValues,
+      scriptReport,
       results: results.map((node) => [...node.children]),
       statuses: statuses.map((node) => [node.textContent, node.className]),
     });
@@ -146,6 +167,9 @@ async function onSiteChanged(previousKey) {
   const saved = savedSites.get(siteKey(cachedTab));
   for (const key of Object.keys(collected)) collected[key] = saved ? saved.collected[key] : null;
   rawValues = saved ? saved.rawValues : new Map();
+  scriptReport = saved ? saved.scriptReport : null;
+  originalFiles = [];
+  toggledCards.clear();
   results.forEach((node, i) => node.replaceChildren(...(saved ? saved.results[i] : [])));
   statuses.forEach((node, i) => {
     [node.textContent, node.className] = saved ? saved.statuses[i] : ["", "status"];
@@ -161,6 +185,8 @@ function onPageChanged() {
   byId("scripts-scan-button").disabled = true;
   byId("sourcemaps-button").disabled = !collected.sourceMaps?.length;
   resetCorsOptions();
+  byId("source-search").disabled = !originalFiles.length;
+  probes?.refresh();
   const scanned = collected.pageUrl && cachedTab?.url && collected.pageUrl !== sanitizeUrl(cachedTab.url);
   byId("results-page").textContent = scanned ? `Results are from ${collected.pageUrl}` : "";
 }
@@ -182,7 +208,8 @@ async function compareWithHistory() {
   const before = (await api.storage.local.get(key))[key];
   const findings = buildFindings(collected).map((f) => f.id);
   const endpoints = (collected.endpoints?.endpoints || []).filter((e) => e.kind !== "route")
-    .map((e) => `${e.method ? `${e.method} ` : ""}${e.url.replace(/[?#].*$/, "")}`);
+    .map((e) => `${e.method ? `${e.method} ` : ""}${e.url.replace(/[?#].*$/, "")}`)
+    .concat((collected.nextRoutes || []).map((route) => `page ${route}`));
   const known = { findings: new Set(before?.findings), endpoints: new Set(before?.endpoints) };
   collected.news = before ? {
     since: before.at,
@@ -200,7 +227,7 @@ async function compareWithHistory() {
   const { since, endpoints: fresh, findings: freshIds } = collected.news;
   addGroup(container, `FIRST SEEN ON THIS SITE · LAST SCAN ${since.slice(0, 16).replace("T", " ")} UTC`, [
     freshIds.length ? `${freshIds.length} finding(s), marked NEW below` : "No new findings",
-    fresh.length ? `${fresh.length} API path(s):` : "No new API paths", ...fresh.slice(0, 100)], fresh.join("\n"));
+    fresh.length ? `${fresh.length} API path(s) or page(s):` : "No new API paths or pages", ...fresh.slice(0, 100)], fresh.join("\n"));
 }
 
 async function forgetSite() {
@@ -268,11 +295,14 @@ function smallButton(label, onClick) {
 
 function addGroup(container, title, rows, copyButtons = []) {
   if (!rows.length) return;
-  const group = document.createElement("section");
+  const group = document.createElement("details");
   group.className = "result-group";
-  const heading = document.createElement("h3");
+  group.open = rows.length <= 40;
+  const heading = document.createElement("summary");
   heading.className = "result-title";
   heading.textContent = title;
+  const tools = document.createElement("div");
+  tools.className = "result-tools";
   for (const { label, text } of (Array.isArray(copyButtons) ? copyButtons : copyButtons ? [{ label: "Copy", text: copyButtons }] : [])) {
     const copy = smallButton(label, async () => {
       try {
@@ -282,7 +312,7 @@ function addGroup(container, title, rows, copyButtons = []) {
         copy.textContent = "Copy failed";
       }
     });
-    heading.append(" ", copy);
+    tools.append(copy);
   }
   const list = document.createElement("ul");
   list.className = "result-list";
@@ -291,6 +321,9 @@ function addGroup(container, title, rows, copyButtons = []) {
     const item = document.createElement("li");
     if (typeof row === "string") {
       item.textContent = row;
+    } else if (row.open) {
+      item.append(smallButton(row.label, () => { row.open(item); }));
+      if (row.note) item.append(" ", row.note);
     } else if (row.reveal) {
       // Raw value lives only in this closure until clicked; it never enters `collected` or exports.
       const text = document.createElement("span");
@@ -321,7 +354,7 @@ function addGroup(container, title, rows, copyButtons = []) {
     }
     list.append(item);
   }
-  group.append(heading, list);
+  group.append(heading, ...(tools.children.length ? [tools] : []), list);
   container.append(group);
 }
 
@@ -709,10 +742,10 @@ async function runInventory() {
   setStatus("inventory-status", "Page inventory extracted locally. Sensitive query values are redacted.", "good");
 }
 
-async function readLimitedResponse(response) {
+async function readLimitedResponse(response, maxBytes = MAX_SCRIPT_BYTES) {
   const length = Number(response.headers.get("content-length"));
-  if (Number.isFinite(length) && length > MAX_SCRIPT_BYTES) {
-    throw new Error("Script exceeds the 5 MB size limit.");
+  if (Number.isFinite(length) && length > maxBytes) {
+    throw new Error(`${maxBytes === MAX_SCRIPT_BYTES ? "Script" : "File"} exceeds the ${Math.round(maxBytes / 1e6)} MB size limit.`);
   }
   if (!response.body) return "";
   const reader = response.body.getReader();
@@ -723,9 +756,9 @@ async function readLimitedResponse(response) {
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_SCRIPT_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel();
-        throw new Error("Script exceeds the 5 MB size limit.");
+        throw new Error(`${maxBytes === MAX_SCRIPT_BYTES ? "Script" : "File"} exceeds the ${Math.round(maxBytes / 1e6)} MB size limit.`);
       }
       chunks.push(value);
     }
@@ -773,6 +806,13 @@ async function listScripts() {
   collected.clientCandidates = null;
   collected.jwtFlags = null;
   collected.references = null;
+  collected.libraries = null;
+  collected.nextRoutes = null;
+  collected.serverActions = null;
+  collected.supabase = null;
+  scriptReport = null;
+  originalFiles = [];
+  clear(byId("source-results"));
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
   const { tab, data } = await extractFromActiveTab(collectPageScripts);
@@ -805,9 +845,193 @@ async function listScripts() {
   byId("scripts-scan-button").disabled = false;
   setStatus(
     "scripts-status",
-    `Listed ${selectedAssets.length} external scripts and ${data.inlineScripts.length} inline scripts. Review the origins, then choose Grant access + scan.`,
+    `Listed ${selectedAssets.length} external scripts and ${data.inlineScripts.length} inline scripts. Review the origins, then choose Allow and scan.`,
     "good",
   );
+}
+
+function newScriptReport(tabUrl) {
+  return {
+    tabUrl, secretRows: [], skipped: [], jwtFlags: [], indicators: [], endpoints: new Map(), operations: new Set(), sourceMaps: [], clientHints: [],
+    clientCandidates: [], references: [], loginUrls: new Set(), libraries: new Map(), routes: new Set(), actions: new Map(),
+    supabase: { projects: [], keys: [], tables: [] }, keyByRaw: new Map(), truncatedFiles: 0, endpointListTruncated: false,
+  };
+}
+
+function addLibraries(report, libraries, place) {
+  for (const lib of libraries) {
+    const id = `${lib.name}|${lib.version}`;
+    if (!report.libraries.has(id)) report.libraries.set(id, { ...lib, locations: [] });
+    const { locations } = report.libraries.get(id);
+    if (locations.length < 10 && !locations.includes(place)) locations.push(place);
+  }
+}
+
+// Every check that reads code goes through here: page scripts, and the original files rebuilt from source maps.
+function inspectSource(report, source, sourceLabel, sourceUrl, { sourceMapHeader = "", original = false } = {}) {
+  const found = findSecretIndicators(source);
+  if (found.truncated) report.truncatedFiles += 1;
+  for (const indicator of found.matches) {
+    const place = `${sourceLabel}:${indicator.line}:${indicator.column}`;
+    const label = `${indicator.type} · ${indicator.confidence} confidence · ${indicator.masked} · ${place}`;
+    const raw = indicator.raw;
+    // The same value in the bundle and in the original file is one finding.
+    const key = (raw && report.keyByRaw.get(raw)) || secretKey(indicator, place);
+    if (raw) {
+      report.keyByRaw.set(raw, key);
+      rawValues.set(key, raw);
+    }
+    if (indicator.type === "JWT-like token" && raw) {
+      const decoded = decodeJwt(raw);
+      if (decoded) report.jwtFlags.push({ source: `${sourceLabel}:${indicator.line}`, flags: decoded.flags });
+    }
+    report.secretRows.push(raw ? {
+      label,
+      reveal: () => label.replace(indicator.masked, raw),
+      ...(indicator.type === "JWT-like token" ? { decode: () => decodeJwt(raw) } : {}),
+    } : label);
+    report.indicators.push({ ...indicator, key, source: sourceLabel });
+  }
+
+  // Relative fetch()/axios paths resolve against the page that runs the script, not the CDN that hosts it.
+  const endpointReport = extractJsEndpoints(source, pageRequestUrl(report.tabUrl).href, 500);
+  if (endpointReport.truncated) report.endpointListTruncated = true;
+  for (const endpoint of endpointReport.endpoints) {
+    const current = report.endpoints.get(endpoint.url);
+    if (current) {
+      if (!current.sources.includes(sourceLabel)) current.sources.push(sourceLabel);
+      if (endpoint.method) current.method ||= endpoint.method;
+    } else if (report.endpoints.size < 2000) {
+      report.endpoints.set(endpoint.url, { ...endpoint, host: new URL(endpoint.url).origin, sources: [sourceLabel] });
+    } else {
+      report.endpointListTruncated = true;
+    }
+  }
+  for (const operation of endpointReport.operations) {
+    if (report.operations.size < 500) report.operations.add(operation);
+    else report.endpointListTruncated = true;
+  }
+  for (const url of findLoginUrls(source)) report.loginUrls.add(url);
+  for (const reference of findReferences(source)) {
+    if (!report.references.some((r) => r.type === reference.type && r.value === reference.value && r.source === sourceLabel)) report.references.push({ ...reference, source: sourceLabel });
+  }
+  mergeSupabase(report.supabase, findSupabase(source));
+  if (original) return; // the rest was already read from the bundle
+
+  const sourceMap = findSourceMapReference(source, sourceUrl, sourceMapHeader);
+  if (sourceMap && !report.sourceMaps.some((item) => item.url === sourceMap)) report.sourceMaps.push({ url: sourceMap, source: sourceLabel });
+  const hints = analyzeClientSideHints(source);
+  if (hints.length) report.clientHints.push({ source: sourceLabel, hints });
+  for (const candidate of findMessageListenerCandidates(source)) report.clientCandidates.push({ ...candidate, source: sourceLabel });
+  addLibraries(report, findLibraries(sourceUrl, source), sourceLabel);
+  for (const route of nextRoutes([], [source])) report.routes.add(route);
+  for (const action of findServerActions(source)) report.actions.set(action.id, action);
+}
+
+// Runs in the page: reads version numbers and the Next.js page list that the page itself keeps in memory.
+function readPageGlobals(paths) {
+  const read = (path) => { try { return path.split(".").reduce((value, name) => value?.[name], window); } catch { return undefined; } };
+  const pages = read("__BUILD_MANIFEST.sortedPages");
+  return {
+    versions: paths.map((path) => [path, read(path)]).filter(([, value]) => typeof value === "string" && value.length < 40),
+    pages: Array.isArray(pages) ? pages.filter((page) => typeof page === "string").slice(0, 3000) : [],
+    isNext: Boolean(window.__NEXT_DATA__ || window.__next_f || window.__BUILD_MANIFEST),
+  };
+}
+
+async function readGlobals(report) {
+  try {
+    const [answer] = await api.scripting.executeScript({ target: { tabId: activeTab().id }, world: "MAIN", func: readPageGlobals, args: [GLOBAL_PATHS] });
+    const { versions, pages, isNext } = answer?.result || {};
+    addLibraries(report, librariesFromGlobals(versions), "running on the page");
+    for (const route of nextRoutes(pages, [])) report.routes.add(route);
+    report.isNext = Boolean(isNext) || report.actions.size > 0;
+  } catch { /* the page went away; the script results still count */ }
+}
+
+function publishScriptReport(report) {
+  collected.pageUrl = sanitizeUrl(report.tabUrl);
+  collected.indicators = report.indicators;
+  collected.endpoints = {
+    endpoints: [...report.endpoints.values()].sort((a, b) => a.host.localeCompare(b.host) || a.url.localeCompare(b.url)),
+    operations: [...report.operations].sort(),
+    truncated: report.endpointListTruncated,
+  };
+  collected.sourceMaps = report.sourceMaps;
+  collected.jwtFlags = report.jwtFlags;
+  collected.clientHints = report.clientHints;
+  collected.clientCandidates = report.clientCandidates;
+  collected.references = report.references;
+  collected.libraries = [...report.libraries.values()];
+  collected.nextRoutes = [...report.routes].sort();
+  collected.serverActions = [...report.actions.values()];
+  const target = supabaseTarget(report.supabase);
+  collected.supabase = report.supabase.projects.length ? { projects: report.supabase.projects, tables: report.supabase.tables, publicKeyFound: Boolean(target) } : null;
+  collected.loginUrls = [...report.loginUrls];
+  reviewLogins();
+  probes.refresh();
+}
+
+function renderScriptReport(report) {
+  const results = byId("scripts-results");
+  clear(results);
+  addGroup(results, `INDICATORS · ${report.secretRows.length}`, report.secretRows.length ? report.secretRows : ["No configured indicators found in the inspected scripts."]);
+  addGroup(results, `OLD LIBRARIES · ${report.libraries.size}`, [...report.libraries.values()].map((lib) => `${lib.name} ${lib.version} · ${lib.vulns.length} known issue(s) · ${lib.vulns.map((v) => v.id).filter(Boolean).join(", ")} · ${lib.locations.join(", ")}`));
+  const routes = [...report.routes].sort();
+  addGroup(results, `NEXT.JS PAGES · ${routes.length}`, routes.length || !report.isNext ? routes : ["This is a Next.js site, but it does not give away a page list."], routes.join("\n"));
+  addGroup(results, `NEXT.JS SERVER ACTIONS · ${report.actions.size}`, [...report.actions.values()].map((a) => `${a.name || "(name hidden)"} · ${a.id}`));
+  const groupedEndpoints = new Map();
+  const isRoute = (endpoint) => endpoint.kind === "route" || endpoint.kind === "sensitive route";
+  for (const endpoint of collected.endpoints.endpoints) {
+    const group = isRoute(endpoint) ? `ROUTES IN CODE (UNVERIFIED) · ${endpoint.host}` : `API ENDPOINTS · ${endpoint.host}`;
+    groupedEndpoints.set(group, [...(groupedEndpoints.get(group) || []), endpoint]);
+  }
+  for (const [group, items] of [...groupedEndpoints].sort(([a], [b]) => a.localeCompare(b))) {
+    items.sort((a, b) => (a.kind !== "sensitive route") - (b.kind !== "sensitive route"));
+    const urls = items.map((endpoint) => endpoint.url);
+    const origin = new URL(report.tabUrl).origin;
+    addGroup(results, `${group} · ${items.length}${report.endpointListTruncated ? " · capped" : ""}`,
+      items.map((endpoint) => `${endpoint.kind === "sensitive route" ? "★ " : ""}${endpoint.method ? `${endpoint.method} ` : ""}${endpoint.url} · ${endpoint.sources.join(", ")}`),
+      [
+        { label: "curl", text: formatEndpoints(urls, "curl", origin) },
+        { label: "ffuf", text: formatEndpoints(urls, "ffuf", origin) },
+        { label: "nuclei", text: formatEndpoints(urls, "nuclei", origin) },
+      ]);
+  }
+  const sortedOperations = [...report.operations].sort();
+  addGroup(results, `GRAPHQL OPERATIONS · ${report.operations.size}`, sortedOperations,
+    [{ label: "Copy", text: sortedOperations.join("\n") }]);
+  const corsSelect = byId("cors-url");
+  clear(corsSelect);
+  const currentPage = document.createElement("option");
+  currentPage.value = pageRequestUrl(report.tabUrl).href;
+  currentPage.textContent = currentPage.value;
+  corsSelect.append(currentPage);
+  for (const endpoint of collected.endpoints.endpoints) {
+    if (isRoute(endpoint) || !isWebUrl(endpoint.url) || endpoint.url.includes("{id}")) continue;
+    const option = document.createElement("option");
+    option.value = endpoint.url;
+    option.textContent = endpoint.url;
+    corsSelect.append(option);
+  }
+  addGroup(
+    results,
+    `SOURCE MAP REFERENCES · ${report.sourceMaps.length}`,
+    report.sourceMaps.map((item) => `${item.check ? `${item.check} · ` : ""}${item.source} → ${item.url}${item.files ? ` · ${item.files} original file(s)` : ""}`),
+  );
+  addGroup(
+    results,
+    "CLIENT-SIDE REVIEW HINTS · COUNTS ONLY",
+    report.clientHints.flatMap((item) => item.hints.map((hint) => `${item.source} · ${hint.type}: ${hint.count}`)),
+  );
+  addGroup(
+    results,
+    `MESSAGE LISTENER CANDIDATES · ${report.clientCandidates.length} · STATIC HEURISTIC`,
+    report.clientCandidates.map((candidate) =>
+      `${candidate.source}:${candidate.line}:${candidate.column} · no .origin reference within ${candidate.contextLength} characters · review manually`),
+  );
+  addGroup(results, `REFERENCES · ${report.references.length} · NOT SECRETS`, report.references.map((item) => `${item.type} · ${item.value} · ${item.source}`));
+  addGroup(results, `NOT READ · ${report.skipped.length}`, report.skipped);
 }
 
 async function scanListedScripts() {
@@ -829,79 +1053,12 @@ async function scanListedScripts() {
       pending.blockedOrigins = pending.selectedOrigins.filter((origin) => !keep.has(origin));
     }
   }
-  const findings = [];
-  const secretRows = [];
-  const jwtFlags = [];
-  const indicators = [];
-  const endpoints = new Map();
-  const operations = new Set();
-  const sourceMaps = [];
-  const clientHints = [];
-  const clientCandidates = [];
-  const references = [];
-  const loginUrls = new Set();
-  let truncatedFiles = 0;
-  let endpointListTruncated = false;
-
-  const inspectSource = (source, sourceLabel, sourceUrl, sourceMapHeader = "") => {
-    const report = findSecretIndicators(source);
-    if (report.truncated) truncatedFiles += 1;
-    for (const indicator of report.matches) {
-      const label = `${indicator.type} · ${indicator.confidence} confidence · ${indicator.masked} · ${sourceLabel}:${indicator.line}:${indicator.column}`;
-      const raw = indicator.raw;
-      if (indicator.type === "JWT-like token" && raw) {
-        const decoded = decodeJwt(raw);
-        if (decoded) jwtFlags.push({ source: `${sourceLabel}:${indicator.line}`, flags: decoded.flags });
-      }
-      findings.push(label);
-      secretRows.push(raw ? {
-        label,
-        reveal: () => label.replace(indicator.masked, raw),
-        ...(indicator.type === "JWT-like token" ? { decode: () => decodeJwt(raw) } : {}),
-      } : label);
-      if (raw) rawValues.set(secretKey(indicator, `${sourceLabel}:${indicator.line}:${indicator.column}`), raw);
-      indicators.push({ ...indicator, source: sourceLabel });
-    }
-
-    // Relative fetch()/axios paths resolve against the page that runs the script, not the CDN that hosts it.
-    const endpointReport = extractJsEndpoints(source, pageRequestUrl(pending.tabUrl).href, 500);
-    if (endpointReport.truncated) endpointListTruncated = true;
-    for (const endpoint of endpointReport.endpoints) {
-      const current = endpoints.get(endpoint.url);
-      if (current) {
-        if (!current.sources.includes(sourceLabel)) current.sources.push(sourceLabel);
-        if (endpoint.method) current.method ||= endpoint.method;
-      } else if (endpoints.size < 2000) {
-        endpoints.set(endpoint.url, {
-          ...endpoint,
-          host: new URL(endpoint.url).origin,
-          sources: [sourceLabel],
-        });
-      } else {
-        endpointListTruncated = true;
-      }
-    }
-    for (const operation of endpointReport.operations) {
-      if (operations.size < 500) operations.add(operation);
-      else endpointListTruncated = true;
-    }
-
-    const sourceMap = findSourceMapReference(source, sourceUrl, sourceMapHeader);
-    if (sourceMap && !sourceMaps.some((item) => item.url === sourceMap)) {
-      sourceMaps.push({ url: sourceMap, source: sourceLabel });
-    }
-    const hints = analyzeClientSideHints(source);
-    if (hints.length) clientHints.push({ source: sourceLabel, hints });
-    for (const url of findLoginUrls(source)) loginUrls.add(url);
-    for (const reference of findReferences(source)) references.push({ ...reference, source: sourceLabel });
-    for (const candidate of findMessageListenerCandidates(source)) {
-      clientCandidates.push({ ...candidate, source: sourceLabel });
-    }
-  };
+  const report = newScriptReport(pending.tabUrl);
+  scriptReport = report;
 
   for (const [index, source] of pending.data.inlineScripts.entries()) {
     const sourceUrl = pageRequestUrl(pending.tabUrl).href;
-    inspectSource(source, `inline script ${index + 1}`, sourceUrl);
+    inspectSource(report, source, `inline script ${index + 1}`, sourceUrl);
   }
 
   let completed = 0;
@@ -913,7 +1070,7 @@ async function scanListedScripts() {
     try {
       const { source, sourceMapHeader } = await fetchScript(sourceUrl);
       const sourceLabel = sanitizeUrl(sourceUrl);
-      inspectSource(source, sourceLabel, sourceUrl, sourceMapHeader);
+      inspectSource(report, source, sourceLabel, sourceUrl, { sourceMapHeader });
       completed += 1;
     } catch (error) {
       const reason = error.message?.startsWith("HTTP ")
@@ -921,131 +1078,46 @@ async function scanListedScripts() {
         || error.message === "Response is not identified as JavaScript or plain text."
         ? error.message
         : "Request failed or timed out.";
-      findings.push(`Skipped · ${sanitizeUrl(sourceUrl)} · ${reason}`);
-      secretRows.push(`Skipped · ${sanitizeUrl(sourceUrl)} · ${reason}`);
+      report.skipped.push(`${sanitizeUrl(sourceUrl)} · ${reason}`);
     }
   };
   await Promise.all(Array.from({ length: SCRIPT_FETCHES }, worker));
 
-  collected.pageUrl = sanitizeUrl(pending.tabUrl);
-  collected.indicators = indicators;
-  collected.endpoints = {
-    endpoints: [...endpoints.values()].sort((a, b) => a.host.localeCompare(b.host) || a.url.localeCompare(b.url)),
-    operations: [...operations].sort(),
-    truncated: endpointListTruncated,
-  };
-  collected.sourceMaps = sourceMaps;
-  collected.jwtFlags = jwtFlags;
-  collected.clientHints = clientHints;
-  collected.clientCandidates = clientCandidates;
-  collected.references = references;
-  collected.loginUrls = [...loginUrls];
-  reviewLogins();
-  addGroup(results, `INDICATORS · ${findings.filter((item) => !item.startsWith("Skipped")).length}`, secretRows);
-  if (!findings.length) addGroup(results, "RESULT", ["No configured indicators found in the inspected scripts."]);
+  await readGlobals(report);
+  publishScriptReport(report);
+  renderScriptReport(report);
   const capNote = pending.data.scriptsTruncated || pending.omittedAssets
     ? ` Only ${pending.selectedAssets.length} eligible external scripts were listed.`
     : "";
   const inlineNote = pending.data.inlineScriptsTruncated ? " Inline script data reached the size limit." : "";
-  const fileCapNote = truncatedFiles ? ` The 50-match-per-file cap applied to ${truncatedFiles} file(s).` : "";
-  const groupedEndpoints = new Map();
-  const isRoute = (endpoint) => endpoint.kind === "route" || endpoint.kind === "sensitive route";
-  for (const endpoint of collected.endpoints.endpoints) {
-    const group = isRoute(endpoint) ? `ROUTES IN CODE (UNVERIFIED) · ${endpoint.host}` : `API ENDPOINTS · ${endpoint.host}`;
-    groupedEndpoints.set(group, [...(groupedEndpoints.get(group) || []), endpoint]);
-  }
-  for (const [group, items] of [...groupedEndpoints].sort(([a], [b]) => a.localeCompare(b))) {
-    items.sort((a, b) => (a.kind !== "sensitive route") - (b.kind !== "sensitive route"));
-    const urls = items.map((endpoint) => endpoint.url);
-    const origin = new URL(pending.tabUrl).origin;
-    addGroup(results, `${group} · ${items.length}${endpointListTruncated ? " · capped" : ""}`,
-      items.map((endpoint) => `${endpoint.kind === "sensitive route" ? "★ " : ""}${endpoint.method ? `${endpoint.method} ` : ""}${endpoint.url} · ${endpoint.sources.join(", ")}`),
-      [
-        { label: "curl", text: formatEndpoints(urls, "curl", origin) },
-        { label: "ffuf", text: formatEndpoints(urls, "ffuf", origin) },
-        { label: "nuclei", text: formatEndpoints(urls, "nuclei", origin) },
-      ]);
-  }
-  const sortedOperations = [...operations].sort();
-  addGroup(results, `GRAPHQL OPERATIONS · ${operations.size}`, sortedOperations,
-    [{ label: "Copy", text: sortedOperations.join("\n") }]);
-  const corsSelect = byId("cors-url");
-  clear(corsSelect);
-  const currentPage = document.createElement("option");
-  currentPage.value = pageRequestUrl(pending.tabUrl).href;
-  currentPage.textContent = currentPage.value;
-  corsSelect.append(currentPage);
-  for (const endpoint of collected.endpoints.endpoints) {
-    if (isRoute(endpoint) || !isWebUrl(endpoint.url) || endpoint.url.includes("{id}")) continue;
-    const option = document.createElement("option");
-    option.value = endpoint.url;
-    option.textContent = endpoint.url;
-    corsSelect.append(option);
-  }
-  addGroup(
-    results,
-    `SOURCE MAP REFERENCES · ${sourceMaps.length} · NOT FETCHED`,
-    sourceMaps.map((item) => `${item.source} → ${item.url}`),
-  );
-  addGroup(
-    results,
-    "CLIENT-SIDE REVIEW HINTS · COUNTS ONLY",
-    clientHints.flatMap((item) => item.hints.map((hint) => `${item.source} · ${hint.type}: ${hint.count}`)),
-  );
-  addGroup(
-    results,
-    `MESSAGE LISTENER CANDIDATES · ${clientCandidates.length} · STATIC HEURISTIC`,
-    clientCandidates.map((candidate) =>
-      `${candidate.source}:${candidate.line}:${candidate.column} · no .origin reference within ${candidate.contextLength} characters · review manually`),
-  );
-  addGroup(results, `REFERENCES · ${references.length} · NOT SECRETS`, references.map((item) => `${item.type} · ${item.value} · ${item.source}`));
+  const fileCapNote = report.truncatedFiles ? ` The 50-match-per-file cap applied to ${report.truncatedFiles} file(s).` : "";
   const blocked = pending.blockedOrigins || [];
   blockedScripts = blocked.length;
   if (blocked.length) addGroup(results, "NOT READ · SITE ACCESS NOT GRANTED", blocked);
   setStatus(
     "scripts-status",
-    `Inspected ${completed} external scripts and ${pending.data.inlineScripts.length} inline scripts. Secret values remain masked; source maps were not fetched.${blocked.length ? ` ${blocked.length} script site(s) were not read: choose List scripts, then Grant + scan to allow them.` : ""}${capNote}${inlineNote}${fileCapNote}`,
+    `Inspected ${completed} external scripts and ${pending.data.inlineScripts.length} inline scripts. Secret values remain masked.${blocked.length ? ` ${blocked.length} script site(s) were not read: choose List scripts, then Allow and scan.` : ""}${capNote}${inlineNote}${fileCapNote}`,
     blocked.length ? "warn" : "good",
   );
   pendingScriptReview = null;
   byId("scripts-scan-button").disabled = true;
-  byId("sourcemaps-button").disabled = !sourceMaps.length;
+  byId("sourcemaps-button").disabled = !report.sourceMaps.length;
 }
 
 const MAX_MAP_CHECKS = 25;
-
-async function readPrefix(response, maxBytes) {
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes.slice(0, maxBytes));
-}
+const MAX_MAP_BYTES = 25_000_000;
+const MAX_ORIGINAL_BYTES = 60_000_000; // all original files together
 
 async function checkSourceMaps() {
-  const maps = (collected.sourceMaps || []).filter((item) => !item.url.includes("%5BREDACTED%5D")).slice(0, MAX_MAP_CHECKS);
+  const report = scriptReport;
+  const maps = (report?.sourceMaps || []).filter((item) => !item.url.includes("%5BREDACTED%5D")).slice(0, MAX_MAP_CHECKS);
   if (!maps.length) throw new Error("Scan scripts first; no checkable source-map references were found.");
   const origins = [...new Set(maps.map((item) => `${new URL(item.url).origin}/*`))];
   if (!await ensure({ origins })) throw new Error("Host access was not granted; no source maps were requested.");
-  const rows = [];
+  originalFiles = [];
+  const notes = [];
+  let bytes = 0;
   for (const item of maps) {
-    let verdict;
     try {
       const response = await fetch(pageRequestUrl(item.url).href, {
         method: "GET",
@@ -1053,20 +1125,98 @@ async function checkSourceMaps() {
         cache: "no-store",
         redirect: "error",
         referrerPolicy: "no-referrer",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(30_000),
       });
-      const prefix = await readPrefix(response, 2048);
-      verdict = isSourceMapBody(response.status, prefix) ? "EXPOSED" : `not exposed (HTTP ${response.status})`;
-    } catch {
-      verdict = "request failed, redirected, or timed out";
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => {});
+        item.check = `not exposed (HTTP ${response.status})`;
+        continue;
+      }
+      const text = await readLimitedResponse(response, MAX_MAP_BYTES);
+      if (!isSourceMapBody(200, text)) {
+        item.check = "not exposed (the answer is not a source map)";
+        continue;
+      }
+      item.check = "EXPOSED";
+      const { files, skipped, missing } = parseSourceMap(text);
+      item.files = files.length;
+      const mapName = new URL(item.url).pathname.split("/").pop();
+      for (const file of files) {
+        if (originalFiles.some((known) => known.path === file.path && known.content === file.content)) continue; // same file in several bundles
+        bytes += file.content.length;
+        if (bytes > MAX_ORIGINAL_BYTES) break;
+        originalFiles.push(file);
+        inspectSource(report, file.content, `${file.path} (${mapName})`, report.tabUrl, { original: true });
+      }
+      if (skipped || missing) notes.push(`${mapName}: ${skipped} third-party file(s) skipped${missing ? `, ${missing} file(s) have a name but no text` : ""}`);
+    } catch (error) {
+      item.check ||= /size limit/.test(error?.message) ? "too large to read (over 25 MB)" : "request failed, redirected, or timed out";
     }
-    item.check = verdict;
-    rows.push({ href: item.url, label: `${verdict} · ${item.url} · from ${item.source}` });
   }
-  const exposed = maps.filter((item) => item.check === "EXPOSED");
-  addGroup(byId("scripts-results"), `SOURCE MAP CHECK · ${exposed.length} EXPOSED OF ${maps.length}`, rows,
-    exposed.map((item) => item.url).join("\n"));
-  setStatus("scripts-status", `Checked ${maps.length} source-map URL(s) with one cookie-free GET each (first 2 KB read).`, exposed.length ? "warn" : "good");
+  if (bytes > MAX_ORIGINAL_BYTES) notes.push("Stopped at 60 MB of original code.");
+  const exposed = maps.filter((item) => item.check === "EXPOSED").length;
+  publishScriptReport(report);
+  renderScriptReport(report);
+  byId("source-search").disabled = !originalFiles.length;
+  const results = byId("source-results");
+  clear(results);
+  addGroup(results, `ORIGINAL FILES · ${originalFiles.length}`, originalFiles.map((file) => sourceRow(file, file.path)));
+  addGroup(results, "NOTES", notes);
+  setStatus("scripts-status", `Checked ${maps.length} source map(s): ${exposed} exposed, ${originalFiles.length} original file(s) rebuilt and checked.`, exposed ? "warn" : "good");
+}
+
+// Opens a file, or closes it again. Secrets are masked here too; use Reveal on the finding.
+function sourceRow(file, label, note = "", line = 1) {
+  let shown = null;
+  return {
+    label,
+    note,
+    open: (item) => {
+      if (shown) {
+        shown.remove();
+        shown = null;
+        return;
+      }
+      const from = Math.max(0, line - 20);
+      const lines = file.content.split("\n");
+      shown = document.createElement("pre");
+      shown.textContent = `${from ? `… from line ${from + 1}\n` : ""}${sanitizeExportText(lines.slice(from, from + 400).join("\n").slice(0, 60_000))}${lines.length > from + 400 ? "\n… cut here" : ""}`;
+      item.append(shown);
+    },
+  };
+}
+
+function searchOriginalFiles() {
+  const query = byId("source-search").value.trim();
+  const results = byId("source-results");
+  clear(results);
+  if (query.length < 2) {
+    addGroup(results, `ORIGINAL FILES · ${originalFiles.length}`, originalFiles.map((file) => sourceRow(file, file.path)));
+    return;
+  }
+  const hits = searchSources(originalFiles, query);
+  addGroup(results, `FOUND · ${hits.length}${hits.length === 100 ? " (first 100)" : ""}`,
+    hits.length ? hits.map((hit) => sourceRow(hit.file, `${hit.file.path}:${hit.line}`, sanitizeExportText(hit.text), hit.line)) : ["Nothing found in the original files."]);
+}
+
+const pageOf = (value) => { const url = pageRequestUrl(value); return url.origin + url.pathname; };
+
+// The policy that applies to a page: its header plus <meta> tags. Report-Only policies block nothing, so they are not read.
+async function readPolicies(response, tab) {
+  let metas = [];
+  try {
+    const [answer] = await api.scripting.executeScript({ target: { tabId: tab.id }, func: () =>
+      [...document.querySelectorAll('meta[http-equiv="content-security-policy" i]')].map((m) => m.content).slice(0, 10) });
+    if (Array.isArray(answer?.result)) metas = answer.result.filter((m) => typeof m === "string");
+  } catch { /* header only */ }
+  collected.csp = { page: pageOf(response.url || tab.url), policies: parsePolicies(response.headers.get("content-security-policy"), metas) };
+}
+
+async function fetchPolicies(tab) {
+  if (collected.csp?.page === pageOf(tab.url)) return;
+  const response = await fetch(pageRequestUrl(tab.url).href, { method: "GET", credentials: "omit", cache: "no-store", redirect: "follow", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15_000) });
+  if (response.body) await response.body.cancel().catch(() => {});
+  await readPolicies(response, tab);
 }
 
 async function runHeaderCheck() {
@@ -1086,6 +1236,7 @@ async function runHeaderCheck() {
   });
   if (response.body) await response.body.cancel().catch(() => {});
   const finalUrl = response.url || target.href;
+  await readPolicies(response, tab);
   const audit = auditSecurityHeaders(new URL(finalUrl).protocol, [...response.headers.entries()]);
   collected.pageUrl = sanitizeUrl(tab.url);
   collected.headers = { responseStatus: response.status, finalUrl: sanitizeUrl(finalUrl), redirected: response.redirected, ...audit };
@@ -1290,6 +1441,7 @@ async function runReflectionCheck() {
     .map((hit) => ({ ...hit, rank: rankReflection(hit) }))
     .sort((a, b) => rankOrder[a.rank] - rankOrder[b.rank] || a.param.localeCompare(b.param));
   collected.pageUrl = sanitizeUrl(tab.url);
+  collected.reflectionsPage = pageOf(tab.url);
   collected.reflections = rows.map(({ param, context, tag, attr, encoded, rank }) => ({
     param, context, tag, attr, encoded, rank,
   }));
@@ -1405,7 +1557,7 @@ function exportFindings() {
 
 function exportPayload() {
   const results = {};
-  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "sourceMaps", "clientHints", "clientCandidates", "access", "dom", "logins", "redirects", "references", "storage", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
+  for (const section of ["inventory", "headers", "cookies", "indicators", "endpoints", "libraries", "nextRoutes", "serverActions", "supabase", "supabaseResults", "survival", "sourceMaps", "clientHints", "clientCandidates", "access", "dom", "logins", "redirects", "references", "storage", "jwtFlags", "reflections", "corsResults", "archive", "technologies", "annotations"]) {
     if (collected[section] !== null) results[section] = collected[section];
   }
   if (byId("include-notes").checked && collected.note) results.note = collected.note;
@@ -1497,7 +1649,8 @@ await bindAction("scripts-scan-button", "scripts-status", scanListedScripts);
 await bindAction("sourcemaps-button", "scripts-status", checkSourceMaps);
 await bindAction("forget-button", "forget-status", forgetSite);
 await bindAction("login-button", "login-status", runLoginCheck);
-setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear });
+setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear, fetchPolicies, pageOf });
+probes = setupProbes({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear, readLimitedResponse, fetchPolicies, pageOf, getSupabase: () => supabaseTarget(scriptReport?.supabase) });
 await bindAction("storage-button", "storage-status", runStorageCheck);
 await bindAction("archive-button", "archive-status", runArchiveLookup);
 await bindAction("technology-button", "technology-status", runTechnologyCheck);
@@ -1511,87 +1664,97 @@ await bindAction("export-json-button", "export-status", () => downloadExport("js
 await bindAction("export-csv-button", "export-status", () => downloadExport("csv"));
 await bindAction("export-findings-button", "findings-export-status", downloadFindingsExport);
 // ---------------------------------------------------------------- findings, scan, tabs, tracking
+function make(tag, className = "", text = "") {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function findingCard(f) {
+  const isHidden = hiddenFindings.has(f.id);
+  const card = make("details", `finding ${f.severity}${isHidden ? " is-hidden" : ""}`);
+  card.open = toggledCards.get(f.id) ?? f.severity === "high";
+  const head = make("summary", "finding-head");
+  head.append(make("span", "finding-sev", f.severity), make("span", "finding-title", f.title));
+  if (collected.news?.findings.includes(f.id)) head.append(make("span", "finding-new", "NEW"));
+  head.append(make("span", "finding-area", f.area));
+  const hint = f.evidence || f.locations[0];
+  if (hint) head.append(make("span", "finding-peek", hint));
+  head.addEventListener("click", () => toggledCards.set(f.id, !card.open));
+  const body = make("div", "finding-body");
+  const evidence = make("div", "finding-evidence", f.evidence);
+  if (f.evidence) body.append(evidence);
+  if (f.locations.length) {
+    body.append(make("div", "finding-evidence finding-places", f.locations.slice(0, 5).join("\n") + (f.locations.length > 5 ? `\n+ ${f.locations.length - 5} more` : "")));
+  }
+  if (f.confirm) body.append(make("div", "finding-confirm", f.confirm));
+  const actions = make("div", "finding-actions");
+  if (f.rawKey && rawValues.has(f.rawKey)) {
+    const reveal = smallButton("Reveal", () => {
+      evidence.textContent = rawValues.get(f.rawKey);
+      reveal.remove();
+    });
+    actions.append(reveal);
+  }
+  const copy = smallButton("Copy", async () => {
+    try {
+      await navigator.clipboard.writeText(findingText(f));
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Copy failed";
+    }
+  });
+  actions.append(copy, smallButton(isHidden ? "Put back" : "Not useful", () => toggleHidden(f)));
+  body.append(actions);
+  card.append(head, body);
+  return card;
+}
+
+let infoOpen = false;
 function renderFindings() {
   const container = byId("findings");
-  const counts = byId("severity-counts");
-  if (!container) return;
   const found = buildFindings(collected);
   const all = found.filter((f) => !hiddenFindings.has(f.id));
-  const showHidden = byId("show-hidden").checked;
-  byId("hidden-count").textContent = `Show not useful (${found.length - all.length})`;
-  const visible = (showHidden ? found : all).filter((f) => f.severity !== "info" || !byId("hide-info").checked);
-  counts.replaceChildren(...["high", "medium", "low", "info"].map((sev) => {
-    const chip = document.createElement("span");
-    chip.className = `sev-chip sev-${sev}`;
-    chip.textContent = `${all.filter((f) => f.severity === sev).length} ${sev}`;
-    return chip;
+  byId("hidden-count").textContent = `Show ${found.length - all.length} not useful`;
+  byId("hidden-row").hidden = found.length === all.length && !byId("show-hidden").checked;
+  const scanned = Object.values(collected).some((v) => v !== null && v !== "");
+  byId("findings-tools").hidden = !found.length;
+  byId("severity-counts").replaceChildren(...["high", "medium", "low", "info"].map((sev) => {
+    const count = all.filter((f) => f.severity === sev).length;
+    const tile = make("button", `sev-tile sev-${sev}`);
+    tile.type = "button";
+    tile.setAttribute("aria-pressed", String(severityFilter === sev));
+    tile.append(make("b", "", String(count)), make("span", "", sev));
+    tile.addEventListener("click", () => {
+      severityFilter = severityFilter === sev ? "" : sev;
+      renderFindings();
+    });
+    return tile;
   }));
+  byId("severity-counts").hidden = !scanned;
+  const query = byId("findings-search").value.trim().toLowerCase();
+  const visible = (byId("show-hidden").checked ? found : all)
+    .filter((f) => (!severityFilter || f.severity === severityFilter) && (!query || findingText(f).toLowerCase().includes(query)));
   if (!visible.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = Object.values(collected).some((v) => v !== null && v !== "")
-      ? found.length ? "Nothing left to show. Change the filters above to see the rest." : "No findings from the checks run so far."
-      : "Press Scan page to analyse the current tab. Use only on authorized targets.";
-    container.replaceChildren(empty);
+    container.replaceChildren(make("p", "empty", !scanned ? "Open a page you are allowed to test, then press Scan page."
+      : found.length ? "Nothing matches. Clear the search or the severity filter to see the rest." : "No findings from the checks run so far."));
     return;
   }
-  container.replaceChildren(...visible.map((f) => {
-    const card = document.createElement("div");
-    const isHidden = hiddenFindings.has(f.id);
-    card.className = `finding ${f.severity}${isHidden ? " is-hidden" : ""}`;
-    const head = document.createElement("div");
-    head.className = "finding-head";
-    const sev = document.createElement("span");
-    sev.className = "finding-sev";
-    sev.textContent = f.severity;
-    const title = document.createElement("span");
-    title.className = "finding-title";
-    title.textContent = f.title;
-    const area = document.createElement("span");
-    area.className = "finding-area";
-    area.textContent = f.area;
-    head.append(sev, title, area);
-    if (collected.news?.findings.includes(f.id)) {
-      const fresh = document.createElement("span");
-      fresh.className = "finding-new";
-      fresh.textContent = "NEW";
-      head.append(fresh);
-    }
-    card.append(head);
-    for (const [cls, text] of [["finding-evidence", f.evidence], ["finding-confirm", f.confirm]]) {
-      if (!text) continue;
-      const line = document.createElement("div");
-      line.className = cls;
-      line.textContent = text;
-      card.append(line);
-    }
-    if (f.locations.length) {
-      const places = document.createElement("div");
-      places.className = "finding-evidence";
-      places.textContent = f.locations.slice(0, 5).join("\n") + (f.locations.length > 5 ? `\n+ ${f.locations.length - 5} more` : "");
-      card.append(places);
-    }
-    const actions = document.createElement("div");
-    actions.className = "finding-actions";
-    const copy = smallButton("Copy", async () => {
-      try {
-        await navigator.clipboard.writeText(findingText(f));
-        copy.textContent = "Copied";
-      } catch {
-        copy.textContent = "Copy failed";
-      }
-    });
-    if (f.rawKey && rawValues.has(f.rawKey)) {
-      const reveal = smallButton("Reveal", () => {
-        card.children[1].textContent = rawValues.get(f.rawKey);
-        reveal.remove();
-      });
-      actions.append(reveal);
-    }
-    actions.append(copy, smallButton(isHidden ? "Put back" : "Not useful", () => toggleHidden(f)));
-    card.append(actions);
-    return card;
-  }));
+  // Info notes are folded away unless you ask for them.
+  const folded = severityFilter || query ? [] : visible.filter((f) => f.severity === "info");
+  const cards = visible.filter((f) => !folded.includes(f)).map(findingCard);
+  if (folded.length) {
+    const group = make("details", "info-group");
+    group.open = infoOpen;
+    const summary = make("summary", "", `${folded.length} info notes`);
+    summary.addEventListener("click", () => { infoOpen = !group.open; });
+    const list = make("div", "findings");
+    list.append(...folded.map(findingCard));
+    group.append(summary, list);
+    cards.push(group);
+  }
+  container.replaceChildren(...cards);
 }
 
 function findingText(f) {
@@ -1618,8 +1781,12 @@ async function runScan() {
     ["Scripts", listScripts], ["Script scan", scanListedScripts],
   ];
   const failed = [];
+  const progress = byId("scan-progress");
   try {
-    for (const [label, step] of steps) {
+    progress.hidden = false;
+    progress.max = steps.length + 1;
+    for (const [done, [label, step]] of steps.entries()) {
+      progress.value = done + 0.3;
       setStatus("scan-status", `Scanning · ${label}…`);
       try {
         await step();
@@ -1629,6 +1796,7 @@ async function runScan() {
       renderFindings();
     }
     if (collected.sourceMaps?.length) {
+      progress.value = steps.length;
       setStatus("scan-status", "Scanning · Source maps…");
       try {
         await checkSourceMaps();
@@ -1638,14 +1806,15 @@ async function runScan() {
     }
   } finally {
     scanning = false;
+    progress.hidden = true;
     renderFindings();
   }
   onPageChanged();
   await compareWithHistory();
   renderFindings();
-  if (blockedScripts) failed.push(`${blockedScripts} script site(s) need your permission (JavaScript tab)`);
+  if (blockedScripts) failed.push(`${blockedScripts} script site(s) need your permission (Code tab)`);
   const total = buildFindings(collected).filter((f) => !hiddenFindings.has(f.id)).length;
-  setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and CORS run from their tabs.`,
+  setStatus("scan-status", `Scan finished · ${total} finding(s).${failed.length ? ` Skipped: ${failed.join(" | ")}` : ""} Archive and the active tests run from their tabs.`,
     failed.length ? "warn" : "good");
 }
 
@@ -1679,7 +1848,8 @@ for (const tabButton of tabButtons) {
 }
 
 byId("version").textContent = `v${api.runtime.getManifest?.().version || ""}`;
-byId("hide-info").addEventListener("change", renderFindings);
+byId("findings-search").addEventListener("input", renderFindings);
+byId("source-search").addEventListener("change", searchOriginalFiles);
 byId("show-hidden").addEventListener("change", renderFindings);
 byId("copy-findings-button").addEventListener("click", async () => {
   const button = byId("copy-findings-button");

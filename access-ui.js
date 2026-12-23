@@ -17,7 +17,7 @@ async function replayInPage(url, headers, credentials) {
   }
 }
 
-export function setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear }) {
+export function setupTests({ api, byId, bindAction, activeTab, collected, setStatus, addGroup, clear, fetchPolicies, pageOf }) {
   let test = null; // { phase: "A"|"B"|"testing", tabId, origin, scope, records: Map, authA, authB, sessionA }
   let dom = null; // { tabId, flows, listeners }
 
@@ -219,7 +219,8 @@ export function setupTests({ api, byId, bindAction, activeTab, collected, setSta
     dom = null;
     const unique = (rows) => [...new Map(rows.map((row) => [JSON.stringify(row), row])).values()];
     collected.pageUrl = sanitizeUrl(tab.url);
-    collected.dom = { flows: unique(flows), listeners: unique(listeners) };
+    collected.dom = { page: pageOf(tab.url), flows: unique(flows), listeners: unique(listeners) };
+    await fetchPolicies(tab).catch(() => {}); // for the "would it run" line; without it the finding says "not checked"
     const results = byId("dom-results");
     clear(results);
     addGroup(results, `ADDRESS VALUES REACHING CODE · ${collected.dom.flows.length}`, collected.dom.flows.map((f) => `${f.source} → ${f.sink}${f.type === "request" ? ` · ${f.inPath ? "in the path" : "in the query"}${f.encoded ? ", encoded" : ""}` : ""} · ${f.at}`));

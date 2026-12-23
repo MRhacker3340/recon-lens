@@ -1,3 +1,5 @@
+import { cspVerdict } from "./csp.js";
+
 const SENSITIVE_NAMES = new Set([
   "token", "secret", "password", "passwd", "apikey", "accesskey", "auth",
   "authorization", "session", "sessionid", "sid", "jwt", "signature",
@@ -101,7 +103,7 @@ const SENSITIVE_HEADER_NAMES = new Set([
   "authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-csrf-token",
 ]);
 
-function sanitizeExportText(value) {
+export function sanitizeExportText(value) {
   let text = String(value).replace(/https?:\/\/[^\s"'<>]+/gi, (match) => {
     const trailing = match.match(/[),.;!?]+$/)?.[0] || "";
     const url = trailing ? match.slice(0, -trailing.length) : match;
@@ -843,6 +845,7 @@ export function fingerprint(text) {
   return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
 
+const SENSITIVE_ROUTE = /admin|internal|debug|export|report|billing|impersonat|manage|settings|staff|backoffice/i;
 const SEV_ORDER = { high: 0, medium: 1, low: 2, info: 3 };
 
 // Conservative on purpose: most programs treat missing headers / versions as informational.
@@ -862,7 +865,7 @@ export function buildFindings(c) {
     out.push(finding);
   };
   const addSecret = (secret, area, location) => {
-    const key = secretKey(secret, location);
+    const key = secret.key || secretKey(secret, location);
     add({ high: "high", medium: "medium" }[secret.confidence] || "low", area, secret.type, secret.masked,
       SECRET_NOTES.get(secret.type) || "Check whether the value is live and in scope before reporting.", { key, location, rawKey: key });
   };
@@ -892,7 +895,8 @@ export function buildFindings(c) {
   }
   for (const f of c.dom?.flows || []) {
     const extra = { key: `dom|${f.source}|${f.sink}|${f.type}`, location: f.at };
-    if (f.type === "html" || f.type === "script") add(f.type === "script" ? "high" : "medium", "DOM XSS", `${f.source} reaches ${f.sink}`, "", "Candidate: try a harmless marker like x\"'<y and see whether it stays unencoded.", extra);
+    const csp = () => cspVerdict(c.csp, c.dom.page, f.type === "script" ? "eval" : "attr", true).text;
+    if (f.type === "html" || f.type === "script") add(f.type === "script" ? "high" : "medium", "DOM XSS", `${f.source} reaches ${f.sink}`, "", `Candidate: try a harmless marker like x"'<y and see whether it stays unencoded. ${csp()}`, extra);
     else if (f.type === "url" && f.wholeUrl !== false) add("low", "DOM XSS", `${f.source} reaches ${f.sink}`, "", "Check whether javascript: or another site's address is accepted.", extra);
     else if (f.type === "request" && f.inPath && !f.encoded) add("medium", "Path traversal", `${f.source} is put into a ${f.sink} path`, "", "Candidate client-side path traversal: try ../ in the value and watch which address is called.", extra);
   }
@@ -907,7 +911,7 @@ export function buildFindings(c) {
     else add("info", "Storage", `Sensitive-looking value in ${item.area}`, item.name, "Readable by any script on the page, so an XSS could steal it.");
   }
   for (const m of c.sourceMaps || []) {
-    if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, "Download it and grep the original source for secrets and routes.");
+    if (m.check === "EXPOSED") add("low", "JavaScript", "Source map exposed", m.url, m.files ? `${m.files} original file(s) were rebuilt and checked. Search them in the Code tab.` : "It holds no original source text, only file names.");
   }
   for (const candidate of c.dom ? [] : c.clientCandidates || []) {
     add("low", "JavaScript", "Message listener without a nearby origin-check reference (candidate)",
@@ -915,7 +919,8 @@ export function buildFindings(c) {
       `Static heuristic only: no .origin reference was found in the next ${candidate.contextLength} characters. Review the listener and any delegated validation manually; no message was sent.`);
   }
   for (const r of c.reflections || []) {
-    if (r.rank === "high") add("medium", "Reflections", `Parameter "${r.param}" reflected in ${r.context}`, r.tag ? `<${r.tag}>` : "", "Candidate XSS: try a marker like x\"'<y in Burp.");
+    if (r.rank === "high") add("medium", "Reflections", `Parameter "${r.param}" reflected in ${r.context}`, r.tag ? `<${r.tag}>` : "", `Candidate XSS: run the character test (Tests tab). ${r.context === "script" ? "CSP does not help here: the value is already inside the page's own script."
+      : cspVerdict(c.csp, c.reflectionsPage, /^attr:on/.test(r.context) ? "attr" : "url").text}`);
     else if (r.rank === "medium") add("low", "Reflections", `Parameter "${r.param}" reflected in ${r.context}`, r.tag ? `<${r.tag}>` : "");
   }
   for (const row of c.corsResults || []) {
@@ -935,8 +940,30 @@ export function buildFindings(c) {
     for (const s3 of inv.s3References || []) add("info", "Recon", "S3 bucket referenced", s3, "Passive only: check listing/ACL manually if in scope.");
     for (const m of inv.mixedContent || []) add("low", "Recon", "HTTP reference on an HTTPS page", m);
   }
+  for (const lib of c.libraries || []) {
+    const ids = lib.vulns.map((v) => v.id).filter(Boolean);
+    const worst = ["critical", "high", "medium", "low"].map((sev) => lib.vulns.find((v) => v.severity === sev)).find(Boolean) || lib.vulns[0];
+    add("low", "Libraries", `${lib.name} ${lib.version}: ${lib.vulns.length} known issue(s)`, `${ids.slice(0, 6).join(", ")}${ids.length > 6 ? ` + ${ids.length - 6} more` : ""}`,
+      `Worst listed: ${worst.summary || worst.id} (${worst.severity}). Only reportable if this site uses the affected function with attacker input.`, { key: `lib|${lib.name}|${lib.version}` });
+    for (const place of lib.locations) out.at(-1).locations.push(place);
+  }
+  if (c.nextRoutes?.length) {
+    const first = [...c.nextRoutes].sort((a, b) => SENSITIVE_ROUTE.test(b) - SENSITIVE_ROUTE.test(a));
+    add("info", "Next.js", `${c.nextRoutes.length} page(s) in the site's own page list`, first.slice(0, 6).join("  "), "Open the admin, internal and export pages while logged out and as a normal user.", { key: "next|pages" });
+  }
+  if (c.serverActions?.length) add("info", "Next.js", `${c.serverActions.length} server action(s) in the code`, c.serverActions.map((a) => a.name || a.id).slice(0, 8).join("  "), "Each one is a hidden API call. Test who may call it, by hand.", { key: "next|actions" });
+  for (const row of c.survival || []) {
+    const hit = row.hits.find((h) => h.breaksOut);
+    if (!hit) continue;
+    const kept = Object.keys(hit.chars).filter((ch) => hit.chars[ch] === "raw").join(" ");
+    add("medium", "Characters", `Parameter "${row.param}" can break out of ${hit.context}`, `${row.url} · unchanged: ${kept || "(quotes are not needed here)"}`,
+      `Candidate XSS: confirm by hand in Burp. ${/^script/.test(hit.context) ? "CSP does not help here: the value is already inside the page's own script." : cspVerdict(c.csp, row.page, "attr").text}`, { key: `chars|${row.page}|${row.param}|${hit.context}` });
+  }
+  for (const row of c.supabaseResults || []) {
+    if (row.verdict === "open") add("medium", "Supabase", `Table "${row.table}" shows rows without login`, row.project, "Candidate: some tables are public on purpose. Read one row yourself and check that the data is meant to be private.", { key: `supabase|${row.project}|${row.table}` });
+  }
   for (const t of c.technologies || []) {
-    if (t.name === "jQuery" && /^(?:1\.|2\.|3\.[0-4]\.)/.test(t.version)) add("low", "Technology", `jQuery ${t.version} (known XSS CVEs before 3.5.0)`, t.evidence.join(", "), "CVE-2020-11022/11023: needs attacker HTML passed to jQuery DOM methods.");
+    if (t.name === "jQuery" && !c.libraries?.some((l) => l.name === "jquery") && /^(?:1\.|2\.|3\.[0-4]\.)/.test(t.version)) add("low", "Technology", `jQuery ${t.version} (known XSS CVEs before 3.5.0)`, t.evidence.join(", "), "CVE-2020-11022/11023: needs attacker HTML passed to jQuery DOM methods.");
     else if (t.version && t.version !== "not exposed") add("info", "Technology", `${t.name} ${t.version}`, t.evidence.join(", "), "Look up CVEs for this version.");
   }
   if (c.archive) {
